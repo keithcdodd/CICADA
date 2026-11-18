@@ -524,6 +524,20 @@ for idx = 1:num_runs
             poorly_improved = (compare_clean{"GM", "Percent_Change"} < 0) | (compare_clean{"Smoothing_Retention", "Percent_Change"} < 0) | ...
                 (compare_clean{"best_power_overlap_norm", "Percent_Change"} < 0) | ((compare_clean{"FD_Corr", "Percent_Change"} > 0) & ...
                 (compare_clean{"DVARS_Corr", "Percent_Change"} > 0));
+
+            % Manual is the selected image, but either Auto or Manual may
+            % satisfy the IC-selection improvement screen. Preserve the
+            % selected-Manual warning separately for QC review.
+            auto_compare_file = fullfile(task_dir, 'ic_auto_selection', 'compare_auto_cleaning.csv');
+            assert(isfile(auto_compare_file), ...
+                'Manual Group QC requires the Auto improvement report: %s', auto_compare_file);
+            auto_compare = readtable(auto_compare_file, 'ReadRowNames', true);
+            auto_poorly_improved = (auto_compare{"GM", "Percent_Change"} < 0) | ...
+                (auto_compare{"Smoothing_Retention", "Percent_Change"} < 0) | ...
+                (auto_compare{"best_power_overlap_norm", "Percent_Change"} < 0) | ...
+                ((auto_compare{"FD_Corr", "Percent_Change"} > 0) & ...
+                 (auto_compare{"DVARS_Corr", "Percent_Change"} > 0));
+            improvement_screen_failed = logical(poorly_improved && auto_poorly_improved);
         else
             % else, use file_tag, it was not manually adjusted, auto cicada
             cleaned_file_info = test_cleaned_file_info;
@@ -544,6 +558,7 @@ for idx = 1:num_runs
             poorly_improved = (compare_clean{"GM", "Percent_Change"} < 0) | (compare_clean{"Smoothing_Retention", "Percent_Change"} < 0) | ...
                 (compare_clean{"best_power_overlap_norm", "Percent_Change"} < 0) | ((compare_clean{"FD_Corr", "Percent_Change"} > 0) & ...
                 (compare_clean{"DVARS_Corr", "Percent_Change"} > 0));
+            improvement_screen_failed = logical(poorly_improved);
 
         end
 
@@ -553,6 +568,7 @@ for idx = 1:num_runs
         % do not apply.
         cleaned_file_info = test_cleaned_file_info;
         poorly_improved = false;
+        improvement_screen_failed = false;
 
     end
 
@@ -833,6 +849,7 @@ for idx = 1:num_runs
     support_products_list{m} = support_products;
     task_event_file_exist_list{m} = ~isempty(task_event_file);
     poorly_improved_list{m} = logical(poorly_improved);
+    improvement_screen_failed_list{m} = logical(improvement_screen_failed);
 
 
     % QC info!
@@ -987,20 +1004,17 @@ if cicada == 1
     %    Group_QC.low_Smoothing + Group_QC.low_power_overlap + ...
     %    Group_QC.low_gm_coverage_by_signal + Group_QC.low_signal_overlap_with_gm + Group_QC.low_gm_jaccard);
 
-    % poorly improved
+    % Selected-cleaning warning versus exclusion screening are distinct.
+    % For Manual: exclude for poor improvement only when both Auto and
+    % Manual classifications fail this same IC-feature screen.
     Group_QC.poorly_improved = cell2mat(poorly_improved_list)';
+    Group_QC.improvement_screen_failed = cell2mat(improvement_screen_failed_list)';
 
-    % Factors involving GM coverage are good, alongside factors regarding
-    % power spectrum frequency (because sometimes high motion can make
-    % random ICs that look like high enough GM coverage, but are not at
-    % all, and are instead dominated by higher frequency noise). So, most
-    % important are power overlap and GM overlap. Also anything with 2 ICs
-    % as signal or less need to be cut out, as 2 is a safety number and
-    % very lenient. The data must be truly horrid to not have greater than
-    % 2 ICs kept as signal. Also, if the data was poorly improved (Either
-    % average GM, Smoothing, or power overlap was not improved (increased), OR either
-    % FD, DVARS, or spikiness was not improved (decreased).
-    cicada_outliers = logical(Group_QC.high_retained_motion + Group_QC.low_gm_jaccard + Group_QC.low_GM_NotGM_mean_var_prop + Group_QC.low_power_overlap + Group_QC.low_boldfreq_highfreq_ratio + Group_QC.low_ics_labeled_signal + Group_QC.poorly_improved);
+    % Other QC criteria assess the actually selected cleaned data.
+    % The improvement screen prevents a manual reclassification from
+    % rejecting a scan solely because one IC-feature metric decreased
+    % when the Auto classification passed the same screen.
+    cicada_outliers = logical(Group_QC.high_retained_motion + Group_QC.low_gm_jaccard + Group_QC.low_GM_NotGM_mean_var_prop + Group_QC.low_power_overlap + Group_QC.low_boldfreq_highfreq_ratio + Group_QC.low_ics_labeled_signal + Group_QC.improvement_screen_failed);
     Group_QC.cicada_outliers = cicada_outliers;
 
     % record into data notes:
@@ -1056,6 +1070,7 @@ if cicada == 1
     final_qc_table.high_retained_motion = Group_QC.high_retained_motion;
     final_qc_table.cicada_outliers = Group_QC.cicada_outliers;   
     final_qc_table.poorly_improved = Group_QC.poorly_improved;
+    final_qc_table.improvement_screen_failed = Group_QC.improvement_screen_failed;
 end
 
 % Now, get liberal outliers (not restrictive)
