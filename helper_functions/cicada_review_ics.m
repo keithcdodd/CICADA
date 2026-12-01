@@ -51,12 +51,35 @@ p.FunctionName = mfilename;
 addParameter(p, 'Anatomy', '', @(x) ischar(x) || (isstring(x) && isscalar(x)));
 addParameter(p, 'OpenReport', false, @(x) islogical(x) && isscalar(x));
 addParameter(p, 'OpenCSV', true, @(x) islogical(x) && isscalar(x));
+% Open a transient Group-selected reference CSV, never a working Manual checker.
+addParameter(p, 'OpenReferenceCSV', false, @(x) islogical(x) && isscalar(x));
+% A staged review uses the same no-derivative-write viewer as inspection,
+% but may export classifications to an external staging file.
+addParameter(p, 'StagingSession', false, @(x) islogical(x) && isscalar(x));
 addParameter(p, 'FSLeyesCommand', '', @(x) ischar(x) || (isstring(x) && isscalar(x)));
 addParameter(p, 'ReviewShortcuts', true, @(x) islogical(x) && isscalar(x));
 addParameter(p, 'Layout', 'auto', @(x) ischar(x) || (isstring(x) && isscalar(x)));
 addParameter(p, 'ImportFSLeyesLabels', '', @(x) ischar(x) || (isstring(x) && isscalar(x)));
+% Inspection-only creates NO Manual checker and NO files in scan derivatives.
+% SelectedSource is the Group-selected Auto/Manual stage (not a draft).
+addParameter(p, 'InspectionOnly', false, @(x) islogical(x) && isscalar(x));
+addParameter(p, 'SelectedSource', 'Auto', @(x) ischar(x) || (isstring(x) && isscalar(x)));
+addParameter(p, 'GroupSelectionFile', '', @(x) ischar(x) || (isstring(x) && isscalar(x)));
+addParameter(p, 'LaunchViewer', true, @(x) islogical(x) && isscalar(x));
 parse(p, varargin{:});
 opts = p.Results;
+assert(~opts.StagingSession || opts.InspectionOnly, ...
+    'StagingSession requires the derivative-read-only InspectionOnly mode.');
+assert(opts.InspectionOnly || ~opts.OpenReferenceCSV, ...
+    'OpenReferenceCSV is available only for InspectionOnly sessions.');
+if opts.InspectionOnly
+    assert(isempty(char(opts.ImportFSLeyesLabels)), ...
+        'InspectionOnly cannot import classifications or modify a Manual checker.');
+    assert(ismember(lower(char(opts.SelectedSource)),{'auto','manual'}), ...
+        'InspectionOnly requires SelectedSource=Auto or Manual.');
+    assert(~opts.OpenCSV, ...
+        'InspectionOnly never opens the editable Manual checker CSV. Use OpenCSV=false.');
+end
 layout = char(opts.Layout);
 bundledLayout = '';
 if strcmpi(layout, 'auto')
@@ -138,41 +161,101 @@ if ~isempty(importPath)
     return;
 end
 
+% Inspection-only uses the exact Group-selected classification and stages
+% viewer support files OUTSIDE all CICADA subject and Group output folders.
+% Normal edit mode intentionally retains existing historical behavior here;
+% the separate transactional review-workspace refactor is a later change.
 createdManual = false;
-if ~isfile(manualCsv)
-    [ok, msg] = copyfile(autoCsv, manualCsv);
-    if ~ok
-        error('CICADA:ReviewICs:Copy', 'Failed to create manual CSV: %s', msg);
+inspectionSource = '';
+if opts.InspectionOnly
+    inspectionSource = lower(char(opts.SelectedSource));
+    selectedCsv = autoCsv;
+    if strcmp(inspectionSource,'manual')
+        selectedCsv = fullfile(taskDir,'ic_manual_selection','IC_manual_checker.csv');
     end
-    createdManual = true;
-end
-
-% An existing manual CSV takes precedence so re-launching can resume work.
-% Use autoTable for the ranking/evidence even if someone sorted manual CSV.
-manualTable = readtable(manualCsv, 'TextType', 'string');
-localCheckColumns(manualTable);
-manualIDs = localToNumbers(manualTable.PotentialICs);
-manualLabels = localToNumbers(manualTable.SignalLabel);
-localValidateIDs(manualIDs, manualLabels, nICs, manualCsv);
-[tf, location] = ismember(ids, manualIDs);
-if ~all(tf)
-    error('CICADA:ReviewICs:IDMismatch', ...
-        'Manual CSV contains different component IDs from the automatic CSV.');
-end
-labelsInRankOrder = manualLabels(location);
-
-reviewDir = fullfile(selectionDir, 'cicada_review');
-if ~isfolder(reviewDir)
-    mkdir(reviewDir);
+    assert(isfile(selectedCsv), ...
+        'Group-selected %s IC checker is missing: %s',inspectionSource,selectedCsv);
+    selectedTable = readtable(selectedCsv,'TextType','string');
+    localCheckColumns(selectedTable);
+    selectedIDs = localToNumbers(selectedTable.PotentialICs);
+    selectedLabels = localToNumbers(selectedTable.SignalLabel);
+    localValidateIDs(selectedIDs,selectedLabels,nICs,selectedCsv);
+    [tf,location] = ismember(ids,selectedIDs);
+    assert(all(tf),'Selected checker does not contain every Auto IC.');
+    labelsInRankOrder = selectedLabels(location);
+    labelsByIDVerify = zeros(nICs,1);
+    labelsByIDVerify(ids)=labelsInRankOrder;
+    groupSelectionFile = char(opts.GroupSelectionFile);
+    % For a Group dashboard, use producer-selected noise ICs, not a working
+    % IC_manual_checker.csv that might have unapproved changes.
+    assert(~isempty(groupSelectionFile) && isfile(groupSelectionFile), ...
+        ['InspectionOnly requires an existing producer-selected Group ', ...
+         'IC-selection file for classification verification.']);
+    expectedName='auto_noise_dist_ICs.csv';
+    if strcmp(inspectionSource,'manual')
+        expectedName='manual_noise_dist_ICs.csv';
+    end
+    [~,selectedName,selectedExt]=fileparts(groupSelectionFile);
+    assert(strcmp([selectedName,selectedExt],expectedName), ...
+        'Group provenance selected %s, but requested source is %s.', ...
+        [selectedName,selectedExt],inspectionSource);
+    declaredNoise = localReadNoiseIDs(groupSelectionFile,nICs);
+    actualNoise = find(labelsByIDVerify==0);
+    assert(isequal(declaredNoise(:),actualNoise(:)), ...
+        'Producer-selected noise IC list disagrees with %s checker.',inspectionSource);
+    % Only transient viewer files; opening a scan must never be a review.
+    reviewDir = tempname(tempdir);
+    [ok,msg]=mkdir(reviewDir);
+    assert(ok,'Could not create temporary inspection session: %s',msg);
+else
+    if ~isfile(manualCsv)
+        [ok, msg] = copyfile(autoCsv, manualCsv);
+        if ~ok
+            error('CICADA:ReviewICs:Copy', 'Failed to create manual CSV: %s', msg);
+        end
+        createdManual = true;
+    end
+    manualTable = readtable(manualCsv, 'TextType', 'string');
+    localCheckColumns(manualTable);
+    manualIDs = localToNumbers(manualTable.PotentialICs);
+    manualLabels = localToNumbers(manualTable.SignalLabel);
+    localValidateIDs(manualIDs, manualLabels, nICs, manualCsv);
+    [tf, location] = ismember(ids, manualIDs);
+    if ~all(tf)
+        error('CICADA:ReviewICs:IDMismatch', ...
+            'Manual CSV contains different component IDs from the automatic CSV.');
+    end
+    labelsInRankOrder = manualLabels(location);
+    reviewDir = fullfile(selectionDir, 'cicada_review');
+    if ~isfolder(reviewDir), mkdir(reviewDir); end
 end
 queueCsv = fullfile(reviewDir, 'CICADA_review_order.csv');
+if opts.InspectionOnly
+    queueCsv = fullfile(reviewDir, ...
+        'CICADA_GROUP_SELECTED_INSPECTION_REFERENCE.csv');
+end
 labelsTxt = fullfile(reviewDir, 'CICADA_initial_fsleyes_labels.txt');
 startupPy = fullfile(reviewDir, 'CICADA_fsleyes_startup.py');
-
-% A human-readable reference queue, preserving all CICADA assessment columns.
+% Preserve the auto ranking/evidence and make applied changes visible.
 queue = [table((1:nICs)', 'VariableNames', {'ReviewRank'}), autoTable];
+queue.AutoSignalLabel = autoLabels;
 queue.SignalLabel = labelsInRankOrder;
-writetable(queue, queueCsv);
+queue.DiffersFromAuto = labelsInRankOrder ~= autoLabels;
+if opts.InspectionOnly
+    % Human-readable labels alongside CICADA's full Auto assessment columns.
+    % SignalLabel is the verified GROUP-SELECTED label, not an unapproved
+    % working Manual draft. The reference table is never read back for edits.
+    queue.CICADA_GroupClass = repmat("Noise", nICs, 1);
+    queue.CICADA_GroupClass(labelsInRankOrder==1) = "Signal";
+    queue.CICADA_AutoClass = repmat("Noise", nICs, 1);
+    queue.CICADA_AutoClass(autoLabels==1) = "Signal";
+    queue.CICADA_GroupSource = repmat(string(inspectionSource), nICs, 1);
+    queue = movevars(queue, ...
+        {'CICADA_GroupClass','CICADA_AutoClass', ...
+         'DiffersFromAuto','CICADA_GroupSource'}, ...
+        'After','PotentialICs');
+end
+writetable(queue,queueCsv);
 
 % FIX/Melview-compatible labels, indexed by ORIGINAL MELODIC IC number.
 % These files are regenerated snapshots, never destinations for manual saves.
@@ -181,7 +264,8 @@ labelsByID(ids) = labelsInRankOrder;
 localWriteFSLeyesLabels(labelsTxt, melDir, labelsByID);
 [anatomy, anatomySource] = localFindAnatomy(taskDir, melDir, icPath, char(opts.Anatomy));
 localWriteStartupScript(startupPy, labelsByID, ids, ...
-    opts.ReviewShortcuts, anatomy, icPath, bundledLayout);
+    opts.ReviewShortcuts, anatomy, icPath, bundledLayout, ...
+    opts.InspectionOnly, opts.StagingSession);
 
 % FSLeyes launch: orthographic view by default; optional legacy MELODIC layout.
 fsleyes = char(opts.FSLeyesCommand);
@@ -198,7 +282,9 @@ if isempty(fsleyes)
 end
 
 launched = false;
-if isempty(fsleyes)
+if ~opts.LaunchViewer
+    % Unit-test and read-only preview option: do not start an external GUI.
+elseif isempty(fsleyes)
     warning('CICADA:ReviewICs:FSLeyes', ...
         'FSLeyes not found; pass ''FSLeyesCommand'' with its full path.');
 elseif ispc
@@ -231,8 +317,13 @@ end
 if opts.OpenReport && ~isempty(report)
     localOpenFile(report);
 end
-if opts.OpenCSV && isfile(manualCsv)
+if opts.OpenCSV && ~opts.InspectionOnly && isfile(manualCsv)
     localOpenFile(manualCsv);
+end
+if opts.OpenReferenceCSV && opts.InspectionOnly
+    % OS opens may launch a spreadsheet program, but the source is an
+    % ephemeral REFERENCE in tempdir. Edits to it are never applied.
+    localOpenFile(queueCsv);
 end
 
 fprintf('\nCICADA IC review: %d components\n', nICs);
@@ -241,8 +332,29 @@ fprintf('  CICADA priority (first up to 15 ICs): %s\n', ...
     'UniformOutput', false), ', '));
 fprintf('  Review sequence: %s\n', queueCsv);
 fprintf('  Startup labels:  %s\n', labelsTxt);
-fprintf('  Manual CSV:      %s\n', manualCsv);
+if opts.InspectionOnly
+    fprintf('  Inspection only: applied %s IC classifications; no Manual checker created.\n', ...
+        inspectionSource);
+    fprintf('  Applied: %d signal / %d noise; %d different vs Auto.\n', ...
+        nnz(labelsInRankOrder==1),nnz(labelsInRankOrder==0), ...
+        nnz(labelsInRankOrder~=autoLabels));
+    changed=ids(labelsInRankOrder~=autoLabels);
+    if ~isempty(changed)
+        fprintf('  Different IC IDs: %s\n',strjoin(cellstr(string(changed)),', '));
+    end
+    fprintf('  Classification/evidence REFERENCE CSV: %s\n',queueCsv);
+    fprintf('  Reference CSV is not an editable CICADA decision; saving it applies nothing.\n');
+    if isempty(report)
+        fprintf('  MELODIC HTML report unavailable for this acquisition.\n');
+    else
+        fprintf('  MELODIC HTML report: %s\n',report);
+    end
+    fprintf('  Temporary viewing files (not study derivatives): %s\n',reviewDir);
+else
+    fprintf('  Manual CSV:      %s\n', manualCsv);
+end
 fprintf('  FSLeyes scene:   %s\n', scene);
+fprintf('  Classification panel: requested automatically in the orthographic layout.\n');
 if ~isempty(bundledLayout)
     fprintf('  CICADA layout:   %s\n', bundledLayout);
 elseif strcmp(scene, 'default')
@@ -256,20 +368,35 @@ else
     fprintf('  Anatomy source:  %s\n', anatomySource);
     fprintf('  IMPORTANT: Visually confirm registration to the IC map.\n');
 end
-if createdManual
+if opts.InspectionOnly
+    fprintf('  Inspection never records human sign-off or changes labels.\n');
+    if opts.StagingSession
+        fprintf('  STAGING: edits inside FSLeyes may be EXPORTED to a new file outside derivatives.\n');
+    end
+elseif createdManual
     fprintf('  Created manual CSV as a copy of the automatic CSV.\n');
 else
     fprintf('  Existing manual decisions were preserved and loaded.\n');
 end
 if opts.ReviewShortcuts
     fprintf('  FSLeyes Ctrl+Shift+Right/Left (or N/P): CICADA next/previous.\n');
-    fprintf('  FSLeyes label snapshot is optional; edit the manual CSV as usual.\n');
+    if ~opts.InspectionOnly
+        fprintf('  FSLeyes label snapshot is optional; edit the manual CSV as usual.\n');
+    end
 else
     fprintf('  In FSLeyes, click Load labels and choose the startup labels file.\n');
 end
-fprintf(['  The manual CSV is the authoritative classification file.\n' ...
-    '  FSLeyes Save labels/ImportFSLeyesLabels remains optional in melodic mode.\n' ...
-    '  IC number is 1-based; FSLeyes volume index is 0-based.\n\n']);
+if opts.InspectionOnly
+    if opts.StagingSession
+        fprintf('  STAGING: export to a NEW file only; no CICADA review decision is authorized yet.\n');
+    else
+        fprintf('  VIEW-ONLY: no save/import/review decision is authorized.\n');
+    end
+else
+    fprintf(['  The manual CSV is the authoritative classification file.\n' ...
+        '  FSLeyes Save labels/ImportFSLeyesLabels remains optional in melodic mode.\n']);
+end
+fprintf('  IC number is 1-based; FSLeyes volume index is 0-based.\n\n');
 
 info = struct('cancelled', false, 'imported', false, ...
     'taskDir', taskDir, 'melodicDir', melDir, 'autoCsv', autoCsv, ...
@@ -278,7 +405,14 @@ info = struct('cancelled', false, 'imported', false, ...
     'reviewOrder', ids(:), 'report', report, ...
     'createdManualCsv', createdManual, 'fsleyesLaunchRequested', launched, ...
     'anatomy', anatomy, 'anatomySource', anatomySource, ...
-    'layout', scene, 'bundledLayout', bundledLayout);
+    'layout', scene, 'bundledLayout', bundledLayout, ...
+    'inspectionOnly', logical(opts.InspectionOnly), ...
+    'stagingSession', logical(opts.StagingSession), ...
+    'selectedSource', inspectionSource, ...
+    'workingDirectory', reviewDir, ...
+    'referenceCsv', string(queueCsv), ...
+    'referenceCsvOpenRequested',logical(opts.OpenReferenceCSV && opts.InspectionOnly), ...
+    'numberChangedFromAuto', nnz(labelsInRankOrder~=autoLabels));
 end
 
 function localCheckColumns(t)
@@ -308,6 +442,21 @@ if numel(ids) ~= nICs || numel(labels) ~= nICs || ...
 end
 end
 
+function ids=localReadNoiseIDs(path,nICs)
+% Read the exact producer selected 1-based noise IC list, including empty.
+raw=strtrim(fileread(path));
+if isempty(raw)
+    ids=zeros(0,1);
+    return
+end
+parts=regexp(raw,'[,\s]+','split');
+ids=str2double(string(parts(:)));
+assert(all(isfinite(ids) & ids==fix(ids) & ids>=1 & ids<=nICs) && ...
+    numel(unique(ids))==numel(ids), ...
+    'Invalid producer-selected noise IC identifiers: %s',path);
+ids=sort(ids(:));
+end
+
 function localWriteFSLeyesLabels(filename, melDir, labelsByID)
 fid = fopen(filename, 'w');
 if fid < 0
@@ -328,7 +477,7 @@ fprintf(fid, '[%s]\n', strjoin(names, ', '));
 end
 
 function localWriteStartupScript(filename, labelsByID, orderedIDs, ...
-    reviewShortcuts, anatomy, icPath, bundledLayout)
+    reviewShortcuts, anatomy, icPath, bundledLayout, inspectionOnly, stagingSession)
 % Apply the complete saved CICADA layout using FSLeyes' layout API;
 % no manual panel-construction code or changes to FSLeyes user settings.
 pyLabels = strjoin(arrayfun(@num2str, labelsByID(:)', ...
@@ -385,16 +534,54 @@ lines = {
     '        except Exception as exc:'
     '            print("CICADA: Could not hide MELODIC mean: %s" % exc, flush=True)'
     ''
+    '    # Initialize CICADA labels BEFORE opening the FSLeyes control.'
+    '    # Otherwise its setup may initialize Unknown labels and leave the'
+    '    # grid out of sync with the backing VolumeLabels state.'
     '    try:'
-    '        volume_labels = overlayList.getData(image, "VolumeLabels")'
-    '        if volume_labels is not None:'
-    '            volume_labels.clear()'
-    '            for idx, val in enumerate(cicada_labels):'
-    '                volume_labels.addLabel(idx, "Signal" if val == 1 else "Unclassified noise")'
+    '        from fsleyes.views.orthopanel import OrthoPanel'
+    '        from fsleyes.plugins.controls.melodicclassificationpanel.melodicclassificationpanel import MelodicClassificationPanel'
+    '        from fsl.data.volumelabels import VolumeLabels'
+    '        ortho = next((p for p in frame.viewPanels if isinstance(p, OrthoPanel)), None)'
+    '        if ortho is None:'
+    '            raise RuntimeError("CICADA orthographic panel unavailable")'
+    '        if len(image.shape) != 4 or image.shape[3] != len(cicada_labels):'
+    '            raise RuntimeError("CICADA/FSLeyes IC count mismatch")'
+    '        volume_labels = overlayList.getData(image, "VolumeLabels", None)'
+    '        if volume_labels is None:'
+    '            volume_labels = VolumeLabels(len(cicada_labels))'
+    '            overlayList.setData(image, "VolumeLabels", volume_labels)'
+    '        elif volume_labels.numComponents() != len(cicada_labels):'
+    '            raise RuntimeError("Existing VolumeLabels count mismatch")'
+    '        for idx, val in enumerate(cicada_labels):'
+    '            volume_labels.clearLabels(idx)'
+    '            volume_labels.addLabel(idx, "Signal" if val == 1 else "Unclassified noise")'
+    '        for idx, val in enumerate(cicada_labels):'
+    '            expected = "Signal" if val == 1 else "Unclassified noise"'
+    '            actual = volume_labels.getLabels(idx)'
+    '            if len(actual) != 1 or actual[0].lower() != expected.lower():'
+    '                raise RuntimeError("Preloaded IC %d label mismatch: %s" % (idx+1, actual))'
+    '        # FSLeyes views have their own child DisplayContexts; select the'
+    '        # IC image in the actual OrthoPanel, not only the frame context.'
+    '        displayCtx.selectOverlay(image)'
+    '        ortho.displayCtx.selectOverlay(image)'
+    '        if not ortho.isPanelOpen(MelodicClassificationPanel):'
+    '            ortho.togglePanel(MelodicClassificationPanel, location=wx.RIGHT)'
+    '        if not ortho.isPanelOpen(MelodicClassificationPanel):'
+    '            raise RuntimeError("MELODIC classification control failed to open")'
+    '        if ortho.displayCtx.getSelectedOverlay() is not image:'
+    '            raise RuntimeError("OrthoPanel selected overlay is not melodic_IC")'
+    '        # Check once more after the control initializes its grids.'
+    '        for idx, val in enumerate(cicada_labels):'
+    '            expected = "Signal" if val == 1 else "Unclassified noise"'
+    '            actual = volume_labels.getLabels(idx)'
+    '            if len(actual) != 1 or actual[0].lower() != expected.lower():'
+    '                raise RuntimeError("Post-panel IC %d label mismatch: %s" % (idx+1, actual))'
+    '        print("CICADA: preloaded and verified %d Signal / %d Noise labels in orthographic panel" % (sum(cicada_labels), len(cicada_labels)-sum(cicada_labels)), flush=True)'
     '    except Exception as exc:'
-    '        print("CICADA: optional FSLeyes labels unavailable: %s" % exc, flush=True)'
+    '        print("CICADA: automatic classification panel unavailable: %s" % exc, flush=True)'
+    '        traceback.print_exc()'
+    '        print("CICADA: use Settings > Ortho view > Melodic IC classification and Load labels; do not accept unknown labels", flush=True)'
     ''
-    '    displayCtx.selectOverlay(image)'
     '    def go_to_rank(rank):'
     '        if not 0 <= rank < len(cicada_order):'
     '            return'
@@ -409,7 +596,9 @@ lines = {
     '            forward = code in (wx.WXK_RIGHT, ord("N"))'
     '            backward = code in (wx.WXK_LEFT, ord("P"))'
     '            if evt.ControlDown() and evt.ShiftDown() and (forward or backward):'
-    '                go_to_rank(cicada_state["index"] + (1 if forward else -1))'
+    '                current_ic = int(displayCtx.getOpts(image).volume) + 1'
+    '                current_rank = cicada_order.index(current_ic) if current_ic in cicada_order else cicada_state["index"]'
+    '                go_to_rank(current_rank + (1 if forward else -1))'
     '                return'
     '            evt.Skip()'
     '        frame.Bind(wx.EVT_CHAR_HOOK, on_key)'
@@ -421,6 +610,13 @@ lines = {
     ''
     'cicada_init()'
 };
+if stagingSession
+    lines=regexprep(lines,'CICADA: Ready\. Edit IC_manual_checker\.csv; layout stays unchanged\.', ...
+        'CICADA: STAGING - export FSLeyes labels to separate review workspace; no decision committed.');
+elseif inspectionOnly
+    lines=regexprep(lines,'CICADA: Ready\. Edit IC_manual_checker\.csv; layout stays unchanged\.', ...
+        'CICADA: Inspection only - applied Group classification, do not save.');
+end
 fid = fopen(filename, 'w');
 if fid < 0
     error('CICADA:ReviewICs:Write', 'Cannot create: %s', filename);

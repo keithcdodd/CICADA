@@ -141,11 +141,44 @@ audit.Warnings = unique(audit.Warnings, 'stable');
             T = cache(p);
             return;
         end
-        % Read all metadata as text. Preserve leading zeros and 'n/a'.
+        % Read metadata without changing the source BIDS files.
+        % Proper BIDS TSVs use tabs. Some legacy datasets contain
+        % CSV-formatted tables despite their .tsv extension.
+
+        fid = fopen(p, 'r');
+        if fid < 0
+            error('CICADA:BIDSMetadata:Read', ...
+                'Cannot read metadata table: %s', p);
+        end
+
+        header = fgetl(fid);
+        fclose(fid);
+
+        if ~ischar(header)
+            error('CICADA:BIDSMetadata:Empty', ...
+                'Empty metadata table: %s', p);
+        end
+
+        delimiter = sprintf('\t');
+
+        if ~contains(header, delimiter) && contains(header, ',')
+            delimiter = ',';
+
+            audit.Warnings{end+1} = sprintf( ...
+                'Nonstandard CSV-formatted BIDS TSV read as comma-delimited: %s', p);
+        end
+
         opts = detectImportOptions(p, 'FileType', 'text', ...
-            'Delimiter', '\t', 'VariableNamingRule', 'preserve');
+            'Delimiter', delimiter, ...
+            'VariableNamingRule', 'preserve');
+
         opts = setvartype(opts, opts.VariableNames, 'string');
         T = readtable(p, opts);
+
+        % Remove a UTF-8 BOM from imported column names, if present.
+        names = string(T.Properties.VariableNames);
+        names = erase(names, string(char(65279)));
+        T.Properties.VariableNames = cellstr(names);
         if ~ismember(key, T.Properties.VariableNames)
             error('CICADA:BIDSMetadata:KeyMissing', ...
                 'Missing BIDS key %s in %s', key, p);
