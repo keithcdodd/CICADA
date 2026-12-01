@@ -138,9 +138,9 @@ switch lower(char(action))
         local_verify_entries(result.Inputs);
         local_verify_entries(result.CodeFiles);
         local_verify_entries(result.PreparedBOLD);
-        fprintf('PASS: producer-time input/output hash link: %s\n',p);
-        fprintf(['LIMIT: no numerical reconstruction or inferential ' ...
-            'calibration is established.\n']);
+        % Verification is intentionally silent on success. The schema's
+        % Assurance field records the precise guarantee, which is NOT
+        % numerical reconstruction or inferential calibration.
     otherwise
         error('Unknown action: %s',char(action));
 end

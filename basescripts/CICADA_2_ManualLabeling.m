@@ -90,7 +90,15 @@ if ~isfile([output_dir, '/ic_auto_selection/DecisionVariables_Auto.mat'])
     return
 end
 
+current_output_dir = output_dir;
+
 load([output_dir, '/ic_auto_selection/DecisionVariables_Auto.mat'], 'output_dir', 'subject_id', 'session_id', 'task_id', 'Data', 'Tables', 'Results')
+
+% Preserve the path originally recorded by Auto CICADA.
+auto_output_dir_recorded = output_dir;
+
+% Restore the path accessible in the current environment.
+output_dir = current_output_dir;
 
 Results_Auto = Results; % Save auto results struct
 % Create a new Results struct
@@ -315,7 +323,8 @@ writematrix(manual_noise_dist_covariates, 'manual_noise_dist_covariates.csv')
 writematrix(manual_noise_dist_covariates, 'manual_noise_dist_covariates.txt', 'Delimiter', ' ')
 
 % save a matrix of relevant variables if you want to examine later!
-save('DecisionVariables_Manual.mat', 'output_dir', 'subject_id', 'session_id', ...
+save('DecisionVariables_Manual.mat', 'output_dir', ...
+    'auto_output_dir_recorded', 'subject_id', 'session_id', ...
     'task_id', 'ICs', 'Data', 'Tables', 'Results_Auto', 'Results')
 
 % And then move relevant files
