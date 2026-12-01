@@ -198,14 +198,35 @@ if strcmp(metricSet,'review') && numMetrics==8
     cols=4; figWidth=1520; % Four columns x two rows, optional local view
 end
 rows = ceil(numMetrics/cols);
+% Give two-row review plots enough vertical room without creating a window
+% larger than the current primary display. Figure export can use a larger
+% offscreen size independently of the interactive GUI dimensions.
 figHeight = 450 + max(0,rows-2)*245;
+if strcmp(metricSet,'review') && numMetrics==8
+    figHeight=max(figHeight,850);
+end
+screen=get(groot,'ScreenSize');
+if numel(screen)==4 && all(isfinite(screen)) && screen(3)>640 && screen(4)>480
+    figWidth=min(figWidth,max(640,screen(3)-80));
+    figHeight=min(figHeight,max(480,screen(4)-110));
+    figLeft=screen(1)+max(10,floor((screen(3)-figWidth)/2));
+    figBottom=screen(2)+max(40,floor((screen(4)-figHeight)/2));
+else
+    figLeft=100; figBottom=100; % noninteractive/offscreen environments
+end
 fig = figure('Name','CICADA Group QC distributions', ...
     'NumberTitle','off','Color','w','Visible','off', ...
-    'Position',[100 100 figWidth figHeight], ...
+    'Position',[figLeft figBottom figWidth figHeight], ...
     'Tag','CICADA_Group_QC_Dashboard');
 layout = tiledlayout(fig,rows,cols,'Padding','compact', ...
     'TileSpacing','compact');
-layout.Position = [0.045 0.205 0.92 0.735];
+% Reserve a real, unclipped heading strip above the two-row review figure.
+% The existing legend remains above the first axes, below the heading.
+if strcmp(metricSet,'review') && numMetrics==8
+    layout.Position = [0.045 0.205 0.92 0.67];
+else
+    layout.Position = [0.045 0.205 0.92 0.735];
+end
 selectedIndex = NaN; % focused scan for optional viewer/editor controls
 shortlistOrder = zeros(0,1); % selection order, temporary in this figure only
 activeStage = []; % only one uncommitted stage is managed by this dashboard
@@ -311,6 +332,24 @@ for k=1:numMetrics
         'MarkerEdgeColor',[0.05 0.33 0.90],'LineWidth',2.5, ...
         'HitTest','off','PickableParts','none', ...
         'HandleVisibility','off','Tag','CICADA_SelectedRing');
+    % Label only true CICADA exclusions, never descriptive whisker extremes.
+    % Short IDs are repeated across the eight panels to link each red dot;
+    % a compact full scan-key legend appears in the top heading strip.
+    if strcmp(metricSet,'review') && numMetrics==8 && ...
+            nnz(flagged)>0 && nnz(flagged)<=4
+        frows=find(flagged);
+        for j=1:numel(frows)
+            i=frows(j);
+            if valid(i)
+                text(ax,jitter(i)+0.012,vals(i),sprintf('F%d',j), ...
+                    'FontSize',8,'Color',[0.65 0.1 0.1], ...
+                    'HorizontalAlignment','left', ...
+                    'VerticalAlignment','middle','Interpreter','none', ...
+                    'Clipping','on','HitTest','off', ...
+                    'PickableParts','none','Tag','CICADA_FlaggedPointLabel');
+            end
+        end
+    end
     if isKey(labels,metrics{k})
         title(ax,labels(metrics{k}),'Interpreter','none');
     else
@@ -333,8 +372,36 @@ legend(legendAx,[lg1,lg2,lg3], ...
     'Location','northoutside','Orientation','horizontal', ...
     'AutoUpdate','off');
 hold(legendAx,'off');
-sgtitle(layout,sprintf('CICADA Group QC | %d scans | %d Manual | %d flagged', ...
-    n,nnz(manual),nnz(flagged)));
+if strcmp(metricSet,'review') && numMetrics==8
+    % A figure-normalized heading (rather than sgtitle + northoutside
+    % legend) leaves room for the title in both the GUI and saved PNG.
+    annotation(fig,'textbox',[0.07 0.958 0.86 0.028], ...
+        'String',sprintf('CICADA Group QC | %d scans | %d Manual | %d flagged', ...
+            n,nnz(manual),nnz(flagged)), ...
+        'HorizontalAlignment','center','VerticalAlignment','middle', ...
+        'FontSize',12,'FontWeight','bold','EdgeColor','none', ...
+        'Interpreter','none','Tag','CICADA_QC_FigureTitle');
+    if nnz(flagged)==0
+        caption='No current CICADA outliers; other QC extremes remain descriptive.';
+    elseif nnz(flagged)<=4
+        frows=find(flagged);
+        keys=cell(numel(frows),1);
+        for j=1:numel(frows)
+            keys{j}=sprintf('F%d: %s',j,char(scanKeys(frows(j))));
+        end
+        caption=['CICADA outlier IDs: ',strjoin(keys,'  |  ')];
+    else
+        caption=sprintf(['%d current CICADA outliers; scan names are in ', ...
+            'CICADA_group_review_attention.csv'],nnz(flagged));
+    end
+    annotation(fig,'textbox',[0.05 0.927 0.90 0.025], ...
+        'String',caption,'HorizontalAlignment','center', ...
+        'VerticalAlignment','middle','FontSize',9,'EdgeColor','none', ...
+        'Interpreter','none','Tag','CICADA_QC_FlagKey');
+else
+    sgtitle(layout,sprintf('CICADA Group QC | %d scans | %d Manual | %d flagged', ...
+        n,nnz(manual),nnz(flagged)));
+end
 set(fig,'WindowButtonMotionFcn',@hover_point);
 if strcmp(visible,'on'),set(fig,'Visible','on'); end
 

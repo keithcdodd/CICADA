@@ -1,0 +1,26 @@
+function test_cicada_group_methods_export_autoonly_v01
+% A saved Auto-only Group QC must produce Methods with NO reviewer ledger.
+root=tempname;mkdir(root);
+c=onCleanup(@()rmdir(root,'s')); %#ok<NASGU>
+T=table(string({'101';'102'}),string({'01';'01'}), ...
+    string({'rest';'rest'}),logical([false;true]), ...
+    logical([true;false]),logical([false;false]), ...
+    'VariableNames',{'subject','session','task', ...
+    'cicada_outliers','image_keep','manually_adjusted'});
+Group_QC=struct('final_qc_table',T); %#ok<NASGU>
+save(fullfile(root,'group_qc.mat'),'Group_QC');
+O=cicada_group_methods_export_v01(struct('GroupDir',root, ...
+    'WriteFigure',false));
+assert(O.MethodsSaved && ~O.FigureSaved);
+p=fullfile(root,'CICADA_methods_draft.txt');
+w=fullfile(root,'CICADA_methods_verification.txt');
+assert(isfile(p) && isfile(w));
+s=string(fileread(p));
+a=string(fileread(w));
+assert(contains(s,'2') && ...
+    contains(s,'AutoCICADA outputs') && ...
+    ~contains(s,'Human IC reviews were documented') && ...
+    ~contains(s,'[VERIFY'));
+assert(contains(a,'No human review log was supplied'));
+fprintf('PASS: Auto-only Group QC Methods saved without review log.\n');
+end
