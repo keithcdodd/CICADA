@@ -1825,6 +1825,9 @@ written=fprintf(fid,'%s\n',jsonencode(Group_QC.Provenance));
 closed=fclose(fid);
 assert(written>0 && closed==0,'CICADA:GroupQCProvenanceWrite', ...
     'Cannot finish Group QC provenance JSON.');
+% Always attempt Methods and static review-QC exports from saved results;
+% optional human review, Manual CICADA, and graphical display are NOT needed.
+cicada_group_methods_export_v01(struct('GroupDir',output_dir));
 if ~run_group_ica
     fprintf('Group QC-only complete; Group MELODIC was not run.\n');
     return;
