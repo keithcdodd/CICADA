@@ -4,7 +4,7 @@
 %
 % REQUIREMENTS FOR THIS SPECIFIC MODE:
 %   - The Group run used temporal_cleanup_mode = 'matched'.
-%   - Its preparation settings were detrend_degree = 2,
+%   - Its preparation used an explicitly recorded polynomial degree 0-5,
 %     smoothing_kernel = 0 mm and voxelwise_scale_flag = 0.
 %   - It is built to handle high pass filtering (take it into account)
 %   - Its producer-time *_matched_recipe.json is present and valid.
@@ -52,7 +52,8 @@ cfg.groupRecipe = recipeFile;
 cfg.namedContrasts = struct('name', 'High_minus_Nonfood', ...
     'conditions', {{'highhedonic', 'nonfoods'}}, 'weights', [1, -1]);
 cfg.driftModel = 'polynomial';
-cfg.driftDegree = 2;
+% Omit driftDegree to use the verified producer recipe. An explicitly
+% supplied degree must match that recipe.
 cfg.model = 'AR1';             % or 'AR2'; no automatic model selection
 cfg.resultRoot = resultRoot;  % NEW analysis location, outside CICADA
 

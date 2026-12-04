@@ -1,7 +1,7 @@
 function cicada_group_qc(cicada_home, group_qc_home, task_name, output_dirname, ...
     file_tag, voxelwise_scale_flag, smoothing_kernel, fpass, detrended_degree, ...
     redo_melodic, sub_ids, ses_ids, excludes, adjusteds, compare_tag, task_event_files, ...
-    subject_level_data_table, temporal_cleanup_mode, bids_root, run_group_ica, write_qc_checkpoints, preparation_cache_source, reference_cache_dir, qc_sampling_reference_count, allow_relocated_scan_qc_cache)
+    subject_level_data_table, temporal_cleanup_mode, bids_root, run_group_ica, write_qc_checkpoints, preparation_cache_source, reference_cache_dir, qc_sampling_reference_count, allow_relocated_scan_qc_cache, task_temporal_mode, task_temporal_options)
 % function to run group qc
 % cicada_home: is the cicada home directory, the general home input folder
 % group_qc_home: the general group qc output dir
@@ -272,6 +272,58 @@ else
         'Reference-cache helper missing from MATLAB path.');
 end
 
+% Task advisor: default assess when task events are supplied. Never changes
+% temporal parameters. 'preflight' returns before normal Group image I/O.
+% 'off' opts out. SharedAssessment can link a verified multi-run assessment.
+if ~exist('task_temporal_mode','var') || isempty(task_temporal_mode)
+    task_temporal_mode = "auto";
+end
+if ~exist('task_temporal_options','var') || isempty(task_temporal_options)
+    task_temporal_options=struct();
+end
+assert(isstruct(task_temporal_options)&&isscalar(task_temporal_options));
+task_temporal_mode = string(task_temporal_mode);
+assert(isscalar(task_temporal_mode) && ~ismissing(task_temporal_mode) && ...
+    ismember(task_temporal_mode,["auto","off","preflight","assess"]), ...
+    'task_temporal_mode must be auto, off, preflight, or assess.');
+advisor_rest = strcmpi(task_name,'rest') && ...
+    all(strlength(string(task_event_files))==0);
+if task_temporal_mode=="auto"
+    task_temporal_mode="off";
+    if any(strlength(string(task_event_files))>0), task_temporal_mode="assess"; end
+end
+sharedLink=[];
+advisorLinkFile='';
+advisorReportFile='';
+if isfield(task_temporal_options,'Decision')
+    assert(isfield(task_temporal_options,'SharedAssessment') && strlength(string(task_temporal_options.SharedAssessment))>0, ...
+        'Explicit decision requires a saved shared/preflight assessment.');
+end
+if isfield(task_temporal_options,'SharedAssessment') && strlength(string(task_temporal_options.SharedAssessment))>0
+    assert(task_temporal_mode=="assess" && ~advisor_rest,'Shared assessment requires task assess mode.');
+    T=cicada_task_filter_group_roster(cicada_home,task_name,sub_ids,ses_ids,excludes,task_event_files);
+    requestedFpass=[]; if exist('fpass','var'), requestedFpass=fpass; end
+    sharedLink=cicada_task_filter_shared_link(T,task_temporal_options,detrended_degree,requestedFpass);
+    clear T
+end
+
+if task_temporal_mode=="preflight"
+    if advisor_rest
+        fprintf('Task temporal advisor: resting-state skip. No output created.\n');
+        return
+    end
+    T = cicada_task_filter_group_roster(cicada_home,task_name, ...
+        sub_ids,ses_ids,excludes,task_event_files);
+    report_dir = fullfile(group_qc_home,task_name, ...
+        [char(output_dirname) '_task_temporal_assessment']);
+    R = cicada_task_temporal_advisor(struct('Roster',T,'OutputDir',report_dir));
+    fprintf('Task temporal advisor: %s | %s\n',char(R.Status),report_dir);
+    if strlength(R.SuggestedSetting)>0
+        fprintf('Conditional suggestion: %s (not applied).\n',char(R.SuggestedSetting));
+    end
+    return
+end
+
 % set up folders for outputs:
 % Create output_dir, if it does not already exist:
 output_dir = fullfile(group_qc_home, task_name, output_dirname); % because they should ALL be the same, and specified to task
@@ -289,6 +341,33 @@ if isfolder(output_dir)
 else
     [made, mkdirMsg] = mkdir(output_dir);
     assert(made, 'Cannot create Group output directory: %s', mkdirMsg);
+end
+
+% Optional assessment in a normal Group run. Never change the requested
+% detrending/filter settings, and do not interrupt image processing if a
+% conditional advisory report cannot be generated.
+if task_temporal_mode=="assess" && ~advisor_rest
+    try
+        report_dir = fullfile(output_dir,'task_temporal_assessment');
+        if isempty(sharedLink)
+            T = cicada_task_filter_group_roster(cicada_home,task_name, ...
+                sub_ids,ses_ids,excludes,task_event_files);
+            R = cicada_task_temporal_advisor(struct('Roster',T,'OutputDir',report_dir));
+            advisorReportFile=fullfile(report_dir,'assessment.json');
+            fprintf('Task temporal advisor: %s | %s (no settings applied).\n',char(R.Status),report_dir);
+        else
+            mkdir(report_dir);
+            advisorLinkFile=fullfile(report_dir,'shared_assessment_link.json');
+            fid=fopen(advisorLinkFile,'w'); assert(fid>=0);
+            c=onCleanup(@()fclose(fid)); fprintf(fid,'%s\n',jsonencode(sharedLink,'PrettyPrint',true)); clear c
+            fprintf('Task temporal advisor: verified shared assessment link; requested settings unchanged.\n');
+        end
+    catch ME
+        if ~isempty(sharedLink), rethrow(ME); end
+        warning('CICADA:TaskTemporalAssessmentUnavailable', ...
+            'Advisor unavailable; requested Group settings unchanged: %s',ME.message);
+    end
+    clear T R report_dir
 end
 
 % Optional human-readable cache audit. Core per-scan cache status and
@@ -818,6 +897,10 @@ for idx = 1:num_runs
             'ProcessingMaskRole', 'broad_funcmask_not_analysis_quality', ...
             'FSLOutputType', getenv('FSLOUTPUTTYPE'), ...
             'FSLDirectory', getenv('FSLDIR'));
+        if ~isempty(advisorLinkFile)
+            % Separate small advisory evidence; NOT a BOLD cache dependency.
+            recipe_cfg.advisorSelectionLink=advisorLinkFile;
+        end
         if ~isempty(preparation_cache_source)
             cacheCfg = struct('SourceGroupDir',preparation_cache_source, ...
                 'RecipeConfig',recipe_cfg,'WriteOutput',true);
@@ -1810,6 +1893,10 @@ Group_QC.Provenance.GroupMELODIC=struct( ...
     'OutputICMap','', ...
     'Command','', ...
     'Status','not_requested_qc_only');
+if ~isempty(advisorLinkFile) || ~isempty(advisorReportFile)
+    Group_QC.Provenance.TaskTemporalAdvisor=struct( ...
+        'SharedLinkFile',advisorLinkFile,'AssessmentFile',advisorReportFile);
+end
 Group_QC.Provenance.CompletedAtLocal=char(datetime( ...
     'now','Format','yyyyMMdd''T''HHmmss'));
 Group_QC.Provenance.Outputs=struct( ...

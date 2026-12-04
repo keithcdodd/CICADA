@@ -378,9 +378,18 @@ if isfield(C,'TaskName') && ~isempty(C.TaskName)
         subject='functional MRI';
     end
 end
-parts{end+1}=sprintf(['CICADA-denoised %s acquisitions (n = %d) ', ...
-    'were evaluated with Group CICADA quality control (QC).'],subject,n);
+if n==1
+    parts{end+1}=sprintf('One CICADA-denoised %s acquisition was evaluated with Group CICADA quality control (QC).',subject);
+else
+    parts{end+1}=sprintf(['CICADA-denoised %s acquisitions (n = %d) ', ...
+        'were evaluated with Group CICADA quality control (QC).'],subject,n);
+end
 
+% Advisor attribution requires a fresh producer link and matching actual
+% settings for every processed acquisition; no repeated large-image hashes.
+[advisorText,advisorWarning]=cicada_group_advisor_methods(Q);
+if strlength(advisorText)>0, parts{end+1}=char(advisorText); end
+if strlength(advisorWarning)>0, warnings(end+1)=advisorWarning; end
 % Report ONLY per-run-supported temporal operations, not requested settings.
 prep={};
 matchedRuns=height(R.PerRunProcessing)==n && n>0 && ...
@@ -455,6 +464,26 @@ else
     warnings(end+1)="No human review log was supplied; review decisions/history cannot be verified.";
 end
 parts{end+1}=cohortStatement;
+% These are snapshot facts, not independent verification of MELODIC output.
+if isfield(Q,'Provenance') && isfield(Q.Provenance,'GroupMELODIC')
+    gm=Q.Provenance.GroupMELODIC;
+    if isstruct(gm) && isscalar(gm) && ...
+            local_text_or_empty(gm,'Status')=="not_requested_qc_only" && ...
+            local_binary_or_nan(gm,'CommandInvokedThisRun')==0
+        parts{end+1}='Group ICA was not run at this saved QC stage.';
+    elseif isstruct(gm) && isscalar(gm) && ...
+            local_text_or_empty(gm,'Status')=="complete" && ...
+            local_binary_or_nan(gm,'OutputExistsAfterDecision')==1
+        if local_binary_or_nan(gm,'CommandInvokedThisRun')==1
+            parts{end+1}='Group ICA was run and recorded as complete at this saved stage.';
+        elseif local_binary_or_nan(gm,'ExistingOutputUsedWithoutRerun')==1
+            parts{end+1}='Previously generated Group ICA output was reused and recorded as complete at this saved stage.';
+        end
+    end
+end
+if n==1
+    warnings(end+1)="Single-acquisition QC cannot establish cohort-relative outlier performance.";
+end
 
 warnings(end+1)="Confirm upstream fMRIPrep and subject-level CICADA methods and citations.";
 warnings(end+1)="Verify the software revision and software/tool versions.";
@@ -502,6 +531,8 @@ cutoffs=nan(n,2);
 mode=strings(n,1);
 family=strings(n,1);
 phase=strings(n,1);
+order=nan(n,1);
+policy=strings(n,1);
 for k=1:n
     t=runs(k).TemporalProcessing;
     if ~isstruct(t) || ~isscalar(t)
@@ -523,6 +554,12 @@ for k=1:n
     mode(k)=local_text_or_empty(t,'filter_mode');
     family(k)=local_text_or_empty(t,'filter_family');
     phase(k)=local_text_or_empty(t,'zero_phase_method');
+    policy(k)=local_text_or_empty(t,'detrend_policy');
+    if isfield(t,'prototype_order') && isnumeric(t.prototype_order) && ...
+            isscalar(t.prototype_order) && isfinite(t.prototype_order) && ...
+            t.prototype_order>0 && t.prototype_order==floor(t.prototype_order)
+        order(k)=double(t.prototype_order);
+    end
 end
 if all(isDetrended==1) && all(isfinite(deg)) && ...
         all(deg==deg(1)) && deg(1)>=0 && deg(1)==floor(deg(1))
@@ -532,21 +569,36 @@ if all(isDetrended==1) && all(isfinite(deg)) && ...
         sentences(end+1)=string(sprintf( ...
             'Group processing included degree-%d polynomial detrending.',deg(1)));
     end
+elseif all(isDetrended==0) && all(policy=="mean_only") && all(deg==0)
+    sentences(end+1)="Group temporal processing removed the time-series means without higher-order polynomial detrending.";
 elseif all(isDetrended==0)
     sentences(end+1)="No additional Group-stage polynomial detrending was applied.";
 else
     warnings(end+1)="Effective polynomial detrending is missing or inconsistent across runs.";
 end
 if all(isFiltered==1)
-    if all(isfinite(cutoffs(:))) && ...
-            all(cutoffs(:,1)>0) && all(cutoffs(:,2)>cutoffs(:,1)) && ...
-            all(all(abs(cutoffs-cutoffs(1,:))<1e-9)) && ...
-            all(strcmpi(mode,'bandpass'))
-        phrase=string(sprintf( ...
-            'Group processing included band-pass filtering from %.4g to %.4g Hz', ...
-            cutoffs(1,1),cutoffs(1,2)));
+    % Effective active cutoff(s), not the requested pair. High-pass upper
+    % endpoints may differ with TR because they denote each run's Nyquist.
+    phrase="";
+    if all(isfinite(cutoffs(:))) && all(cutoffs(:,2)>cutoffs(:,1))
+        sameLow=all(abs(cutoffs(:,1)-cutoffs(1,1))<1e-9);
+        sameHigh=all(abs(cutoffs(:,2)-cutoffs(1,2))<1e-9);
+        if all(strcmpi(mode,'bandpass')) && all(cutoffs(:,1)>0) && sameLow && sameHigh
+            phrase=string(sprintf('Group processing included band-pass filtering from %.4g to %.4g Hz',cutoffs(1,:)));
+        elseif all(strcmpi(mode,'lowpass')) && all(cutoffs(:,1)==0) && sameHigh
+            phrase=string(sprintf('Group processing included low-pass filtering at a nominal cutoff of %.4g Hz',cutoffs(1,2)));
+        elseif all(strcmpi(mode,'highpass')) && all(cutoffs(:,1)>0) && sameLow
+            phrase=string(sprintf('Group processing included high-pass filtering at a nominal cutoff of %.4g Hz',cutoffs(1,1)));
+        end
+    end
+    if strlength(phrase)>0
         if all(strcmpi(family,'Butterworth'))
-            phrase=phrase+" using a Butterworth filter";
+            if all(isfinite(order)) && all(order==order(1))
+                phrase=phrase+string(sprintf(' using a Butterworth filter with prototype order %d',order(1)));
+            else
+                phrase=phrase+" using a Butterworth filter";
+                warnings(end+1)="Confirm the Butterworth prototype order from per-run records.";
+            end
         else
             warnings(end+1)="Confirm the temporal filter family from per-run records.";
         end

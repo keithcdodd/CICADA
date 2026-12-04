@@ -41,7 +41,9 @@ assert(isscalar(cfg.execute) && ...
     'execute must be true/false or 0/1');
 assert(~logical(cfg.execute), ...
     'Design preflight never executes FILM or a task GLM; set execute=false');
-assert(ismember(cfg.driftDegree, [0 1 2]), 'Use drift degree 0/1/2');
+validateattributes(cfg.driftDegree, {'numeric'}, ...
+    {'real','finite','scalar','integer','>=',0,'<=',5}, ...
+    mfilename,'cfg.driftDegree');
 assert(ischar(cfg.subject) || isstring(cfg.subject));
 assert(ischar(cfg.session) || isstring(cfg.session));
 assert(ischar(cfg.runFolder) || isstring(cfg.runFolder));
@@ -236,17 +238,9 @@ evNames = labels;
 switch driftModel
 
     case 'polynomial'
-        t = linspace(-1,1,N)';
-
-        if cfg.driftDegree >= 1
-            X = [X t];
-            evNames{end+1} = 'linear_drift';
-        end
-
-        if cfg.driftDegree >= 2
-            X = [X t.^2-mean(t.^2)];
-            evNames{end+1} = 'quadratic_drift';
-        end
+        [P, driftNames] = cicada_task_glm_polynomial_basis(N,cfg.driftDegree);
+        X = [X P];
+        evNames = [evNames driftNames];
 
     case 'cosine'
         % DCT-II drift basis, matching Nilearn's convention.
@@ -375,6 +369,7 @@ S.contrastVIF = contrastVIF;
 S.scaledDesignCondition = scaledCondition;
 S.icSelection = selection;
 S.driftModel = driftModel;
+if strcmp(driftModel,'polynomial'), S.driftDegree=double(cfg.driftDegree); end
 S.nDriftRegressors = nDrift;
 S.contrastDesignVarianceFactor = fullFactor;
 % Complete original-time joint task and nuisance design for REML/FGLS.

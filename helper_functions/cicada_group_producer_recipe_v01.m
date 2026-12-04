@@ -64,6 +64,12 @@ switch lower(char(action))
         result.RequestedProcessing=cfg.requestedProcessing;
         result.Inputs=local_capture(cfg.inputs);
         result.CodeFiles=local_capture(cfg.codeFiles);
+        if isfield(cfg,'advisorSelectionLink') && ~isempty(cfg.advisorSelectionLink)
+            % Separate small-file evidence: no change to Inputs, CodeFiles,
+            % numerical recipe or cache identity.
+            result.AdvisorSelectionLink=local_capture(struct( ...
+                'Selection',cfg.advisorSelectionLink));
+        end
         result.RecipePath=p;
         result.PreparationOutputDir=outDir;
         result.PreexistingOutputEntries=initialNames;
@@ -88,6 +94,9 @@ switch lower(char(action))
             'Actual spatial metadata must be a scalar struct.');
         local_verify_entries(ticket.Inputs);
         local_verify_entries(ticket.CodeFiles);
+        if isfield(ticket,'AdvisorSelectionLink')
+            local_verify_entries(ticket.AdvisorSelectionLink);
+        end
         assert(strcmp(fileparts(preparedBOLD),char(ticket.PreparationOutputDir)), ...
             'Prepared output is outside the captured output directory.');
         [~,outputName,outputExt]=fileparts(preparedBOLD);

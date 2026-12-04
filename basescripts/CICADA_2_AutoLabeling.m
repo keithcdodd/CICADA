@@ -50,6 +50,15 @@ for k = 1:numel(timing_fields)
     end
 end
 
+% Task advisor is a read-only diagnostic, independent of IC classification.
+% Enable by default for task runs; remove its option before support parsing.
+task_temporal_assessment=true;
+if isfield(support_options,'TaskTemporalAssessment')
+    task_temporal_assessment=support_options.TaskTemporalAssessment;
+    support_options=rmfield(support_options,'TaskTemporalAssessment');
+    assert(islogical(task_temporal_assessment)&&isscalar(task_temporal_assessment), ...
+        'TaskTemporalAssessment must be logical true/false.');
+end
 support_options = cicada_support_options(support_options);
 
 
@@ -1474,6 +1483,20 @@ fclose(fid);
 
 fprintf('Saved CICADA provenance: %s\n', ...
     provenance_json_file);
+
+% Run after final raw design and producer sidecar exist. Advisory only;
+% do not change denoising, fail an otherwise successful Auto run, or
+% overwrite a previous report. No task event file -> no assessment.
+if task_temporal_assessment && ~isempty(task_events_file)
+    try
+        scanKey=string(subject_id)+"/"+string(session_id)+"/"+string(task_id);
+        cicada_task_filter_auto_report(scanKey,task_dir,task_events_file);
+    catch ME
+        warning('CICADA:TaskTemporalAssessmentUnavailable', ...
+            'Auto temporal advisor unavailable; cleaned data unchanged: %s',ME.message);
+    end
+end
+
 
 
 end

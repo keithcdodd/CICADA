@@ -2,7 +2,7 @@ function O = cicada_group_methods_export_v01(cfg)
 % CICADA_GROUP_METHODS_EXPORT_V01  Auto-save Group QC Methods and review image.
 % No reviewer log or interactive display is required. Best-effort optional
 % figure export never aborts a successful Group QC run. Does not alter QC.
-% cfg.GroupDir required; ReviewLogFile optional; WriteFigure default true.
+% cfg.GroupDir required; ReviewLogFile optional; WriteFigure and WriteAttention default true.
 assert(isstruct(cfg) && isscalar(cfg) && isfield(cfg,'GroupDir') && ...
     ~isempty(cfg.GroupDir),'GroupDir is required.');
 G=char(string(cfg.GroupDir));
@@ -13,6 +13,12 @@ if isfield(cfg,'WriteFigure')
     assert(islogical(cfg.WriteFigure) && isscalar(cfg.WriteFigure), ...
         'WriteFigure must be a scalar logical.');
     writeFigure=cfg.WriteFigure;
+end
+writeAttention=true;
+if isfield(cfg,'WriteAttention')
+    assert(islogical(cfg.WriteAttention) && isscalar(cfg.WriteAttention), ...
+        'WriteAttention must be a scalar logical.');
+    writeAttention=cfg.WriteAttention;
 end
 O=struct('MethodsSaved',false,'FigureSaved',false, ...
     'AttentionSaved',false, ...
@@ -50,6 +56,7 @@ catch ME
 end
 % Save a descriptive scan-key table even on headless systems. These
 % whisker-only candidates do NOT change CICADA outlier/exclusion status.
+if writeAttention
 try
     cicada_group_review_attention_v01(struct('GroupDir',G));
     O.AttentionSaved=true;
@@ -57,6 +64,7 @@ catch ME
     O.Messages(end+1)="Descriptive review CSV unavailable: "+string(ME.message);
     warning('CICADA:ReviewAttentionCSV','%s',char(O.Messages(end)));
 end
+end % writeAttention
 if ~writeFigure,return;end
 f=[];
 try

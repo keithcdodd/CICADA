@@ -362,6 +362,12 @@ try
             W.fileFingerprints.inputSHA256.groupPrepared;
         manifest.groupSupportedRank=size(S.glm.covarianceMap,1);
         manifest.groupNuisanceProjectorGap=S.group.nuisanceProjectorGap;
+        if isfield(S.group,'detrendDegree')
+            manifest.groupDetrendDegree=S.group.detrendDegree;
+        end
+        if isfield(S.group,'numericalRankPolicy')
+            manifest.groupNumericalRankPolicy=S.group.numericalRankPolicy;
+        end
     end
     manifest.sourceMask=W.maskFile;
     manifest.sourceProcessingMask=S.files.mask;
