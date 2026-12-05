@@ -101,7 +101,7 @@ if ~exist('task_events_file', 'var') || ~ischar(task_events_file) || isempty(tas
     task_events_file_record = 'None Provided';
 elseif ~isfile(task_events_file)
     fprintf(['Task events file not found at ', task_events_file, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 else
     task_events_file_record = task_events_file;
 end
@@ -150,7 +150,7 @@ end
 if ~isfolder(fmriprep_func_dir)
     fprintf('Cannot find fMRIPrep functional directory: %s\n', ...
         fmriprep_func_dir);
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 else
     % first grab things from func folder
     cd(fmriprep_func_dir)
@@ -201,7 +201,7 @@ else
 
     if ~isfile(confoundsfile)
         fprintf(['Cannot find confounds_file at ', confoundsfile, '\n'])
-        return;
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 
     % Search session-level anatomy first, then subject-level anatomy.

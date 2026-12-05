@@ -21,7 +21,7 @@ template_dir = [qc_func_dir, '/../templates'];
 
 if ~isfile(cleaned_file)
     fprintf(['Cannot find cleaned file at ', cleaned_file, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 cleaned_file_info = dir(cleaned_file);
@@ -45,10 +45,10 @@ orig_file_info = cicada_find_files( ...
 
 if isempty(orig_file_info)
     fprintf(['ERROR, cannot find orig file matching *orig*.nii.gz in ', cleaned_dir, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 elseif numel(orig_file_info) > 1
     fprintf(['ERROR, found multiple orig files matching *orig*.nii.gz in ', cleaned_dir, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 orig_file = fullfile(orig_file_info(1).folder, orig_file_info(1).name);
@@ -66,7 +66,7 @@ compare_file = find_compare_file(output_dir, compare_file, valid_tags);
 
 if ~isfile(compare_file)
     fprintf(['ERROR, cannot find compare file: ', compare_file, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 orig_info = niftiinfo(orig_file);
@@ -81,7 +81,7 @@ if contains(cleaned_file, '_CICADA_manual_')
         cicada_type = 'manual';
     else
         fprintf('Cannot find ../ic_manual_selection/DecisionVariables_Manual.mat \n')
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 elseif contains(cleaned_file, '_CICADA_auto_')
     if isfile([cleaned_dir, '/../ic_auto_selection/DecisionVariables_Auto.mat'])
@@ -90,7 +90,7 @@ elseif contains(cleaned_file, '_CICADA_auto_')
         cicada_type = 'auto';
     else
         fprintf('Cannot find ../ic_auto_selection/DecisionVariables_Auto.mat \n')
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 else
     % cleaned file is not CICADA

@@ -65,7 +65,7 @@ support_options = cicada_support_options(support_options);
 % check output_dir exists 
 if ~isfolder(output_dir)
     fprintf('ERROR: output_dir does not exist!')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 % catch if you say there is no task_events_file with 'x'
@@ -116,7 +116,7 @@ end
 
 if ~isfolder(mel_fol)
     fprintf(['Cannot find melodic folder at ' mel_fol, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 % read in task name, session name, and subject name based on default folder
@@ -440,7 +440,7 @@ elseif exist('confounds_timeseries.csv', 'file') ~= 0
     allconfounds = readtable(confound_place);
 else
     fprintf('ERROR: Cannot find confounds_timeseries as either csv or tsv?\n')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 % keep in mind, derivatives with have n/a for the first slot!
@@ -743,17 +743,17 @@ writematrix([intercept, Data.Confounds.Thirtytwoparam], '32p_regressors_intercep
 writematrix([intercept, Data.Confounds.Thirtysixparam], '36p_regressors_intercept.txt', 'Delimiter', ' ')
 
 % convert for fsl later if you want to apply the regressions
-[~, ~] = call_fsl('Text2Vest 6p_regressors_intercept.txt 6p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 8p_regressors_intercept.txt 8p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 9p_regressors_intercept.txt 9p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 12p_regressors_intercept.txt 12p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 16p_regressors_intercept.txt 16p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 18p_regressors_intercept.txt 18p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 24p_regressors_intercept.txt 24p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 28p_regressors_intercept.txt 28p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 30p_regressors_intercept.txt 30p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 32p_regressors_intercept.txt 32p_regressors_intercept.mat');
-[~, ~] = call_fsl('Text2Vest 36p_regressors_intercept.txt 36p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 6p_regressors_intercept.txt 6p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 8p_regressors_intercept.txt 8p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 9p_regressors_intercept.txt 9p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 12p_regressors_intercept.txt 12p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 16p_regressors_intercept.txt 16p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 18p_regressors_intercept.txt 18p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 24p_regressors_intercept.txt 24p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 28p_regressors_intercept.txt 28p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 30p_regressors_intercept.txt 30p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 32p_regressors_intercept.txt 32p_regressors_intercept.mat');
+cicada_call_fsl_checked('Text2Vest 36p_regressors_intercept.txt 36p_regressors_intercept.mat');
 
 
 % Calculate the highest normalized HRF matching (whether to a general HRF
@@ -1251,8 +1251,8 @@ niftiwrite(cast(signal_and_noise_overlap, 'single'), 'SignalandNoiseICOverlap', 
 % Historical regional signal-IC evidence mask. This is component-derived
 % evidence, not a direct proof of voxelwise BOLD reliability. Preserve the
 % legacy sigma=6 mm smoothing (approximately 14.1 mm FWHM) for reproducibility.
-call_fsl('fslmaths SignalICOverlap.nii.gz -s 6 -mul funcmask.nii.gz SignalICOverlap_prob_smoothed.nii.gz');
-call_fsl('fslmaths SignalICOverlap_prob_smoothed.nii.gz -thrP 50 -bin funcmask_CICADA_auto_signal_constrained.nii.gz'); % threshold and binarize for a nice data-driven mask
+cicada_call_fsl_checked('fslmaths SignalICOverlap.nii.gz -s 6 -mul funcmask.nii.gz SignalICOverlap_prob_smoothed.nii.gz');
+cicada_call_fsl_checked('fslmaths SignalICOverlap_prob_smoothed.nii.gz -thrP 50 -bin funcmask_CICADA_auto_signal_constrained.nii.gz'); % threshold and binarize for a nice data-driven mask
 
 % Write out the max noise ICs where we are in gray matter and noise is
 % currently more represented, and vice versa. Can help in identifying
@@ -1340,27 +1340,27 @@ fsl_regfilt_command = ['fsl_regfilt -i ', task_dir, '/funcfile.nii.gz -f ', ...
     ' -d ', mel_fol, '/melodic_mix -m ', ...
     task_dir, '/funcmask.nii.gz -o ', prefix, '_', CICADA_tag, '_', suffix];
 fprintf(['Running: ', fsl_regfilt_command, '\n'])
-[~, ~] = call_fsl(fsl_regfilt_command);
+cicada_call_fsl_checked(fsl_regfilt_command);
 
 % grab Tmean to add back in
 tmean_command = ['fslmaths ', task_dir, '/funcfile.nii.gz -Tmean ', task_dir, '/tmean_funcfile.nii.gz'];
-[~, ~] = call_fsl(tmean_command);
+cicada_call_fsl_checked(tmean_command);
 
 % Now, run regression for comparison file of interest!
 compare_regress_command = ['fsl_glm -i ', task_dir, '/funcfile.nii.gz -d ', task_dir, ...
     '/regressors_timeseries/', compare_tag, '_regressors_intercept.mat -m ', task_dir, '/funcmask.nii.gz ', ...
     '--out_res=', output_dir, '/', prefix, '_', compare_tag, '_', suffix];
 fprintf(['Running: ', compare_regress_command, '\n'])
-[~, ~] = call_fsl(compare_regress_command);
+cicada_call_fsl_checked(compare_regress_command);
 
 % Because fsl_glm is dumb, it resets the TR to 1... need to run fslmerge
 % with tr option to reset the tr correctly...
 reset_tr_compare_command = ['fslmerge -tr ', output_dir, '/', prefix, '_', compare_tag, '_', suffix, ' ', output_dir, '/', prefix, '_', compare_tag, '_', suffix, ' ', num2str(TR)];
-[~, ~] = call_fsl(reset_tr_compare_command);
+cicada_call_fsl_checked(reset_tr_compare_command);
 
 % add Tmean back onto compare file 
 tmean_add_compare_command = ['fslmaths ', output_dir, '/', prefix, '_', compare_tag, '_', suffix, ' -add ', task_dir, '/tmean_funcfile.nii.gz ', output_dir, '/', prefix, '_', compare_tag, '_', suffix];
-[~, ~] = call_fsl(tmean_add_compare_command);
+cicada_call_fsl_checked(tmean_add_compare_command);
 
 if ~strcmp(compare_tag, '8p')
     % 8p was not run, but is good to always run the default too!
@@ -1368,17 +1368,17 @@ if ~strcmp(compare_tag, '8p')
         '/regressors_timeseries/8p_regressors_intercept.mat -m ', task_dir, '/funcmask.nii.gz ', ...
         '--out_res=', output_dir, '/', prefix, '_8p_', suffix];
     fprintf(['Running: ', eightparam_regress_command, '\n'])
-    [~, ~] = call_fsl(eightparam_regress_command);
+    cicada_call_fsl_checked(eightparam_regress_command);
 
 
     % Because fsl_glm is dumb, it resets the TR to 1... need to run fslmerge
     % with tr option to reset the tr correctly...
     reset_tr_8p_command = ['fslmerge -tr ', output_dir, '/', prefix, '_8p_', suffix, ' ', output_dir, '/', prefix, '_8p_', suffix, ' ', num2str(TR)];
-    [~, ~] = call_fsl(reset_tr_8p_command);
+    cicada_call_fsl_checked(reset_tr_8p_command);
 
     % add Tmean back onto 8 & 9 parameter 
     tmean_add_8p_command = ['fslmaths ', output_dir, '/', prefix, '_8p_', suffix, ' -add ', task_dir, '/tmean_funcfile.nii.gz ', output_dir, '/', prefix, '_8p_', suffix];
-    [~, ~] = call_fsl(tmean_add_8p_command);
+    cicada_call_fsl_checked(tmean_add_8p_command);
 
 end
 

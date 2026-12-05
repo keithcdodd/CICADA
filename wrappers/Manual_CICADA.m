@@ -34,12 +34,12 @@ clear startup_file
 % Now, check for required variables 
 if ~exist('output_dir', 'var') || ~ischar(output_dir)
     fprintf('ERROR: Missing an output_dir specification or is not a character array!\n')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 if ~isfolder(output_dir)
     fprintf(['ERROR: Cannot find output_dir (task_dir) at ', output_dir, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 if ~exist('IC_manual_checker', 'var') || isempty(IC_manual_checker) || ~isfile(IC_manual_checker)
@@ -50,7 +50,7 @@ if ~exist('IC_manual_checker', 'var') || isempty(IC_manual_checker) || ~isfile(I
             IC_manual_checker = [output_dir, '/ic_manual_selection/IC_manual_checker.csv'];
     else
         fprintf('Cannot find IC_manual_checker. Exiting...\n')
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 end
 
@@ -74,7 +74,7 @@ if ~isfile(compare_file)
 
     if isempty(compare_file)
         fprintf('No valid compare file anywhere we could find... that should not happen in this script!\nDid you run this before Auto CICADA?\n')
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 end
 
@@ -90,7 +90,7 @@ end
 
 if ~isfolder(mel_fol)
     fprintf(['Cannot find melodic folder at ', mel_fol, '/n'])
-    return
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 fprintf('\n\n')

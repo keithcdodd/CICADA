@@ -18,6 +18,9 @@ function Auto_CICADA(output_dir, funcfile, funcmask, confoundsfile, redo_mel, me
 %   TaskSamplingReference - explicit reference time in seconds
 % If omitted, CICADA searches for the original fMRIPrep BOLD JSON.
 % Existing calls without this argument remain supported.
+% Rerunning Auto replaces managed Auto products and invalidates old Manual
+% products. Previous Manual checker CSVs are archived in review_history.
+% Batch callers may skip completed acquisitions before calling this wrapper.
 
 % need to make sure CICADA folder and subfolders are added to path!
 Auto_CICADA_dir = fileparts(mfilename('fullpath')); % this gives current script path
@@ -31,7 +34,7 @@ addpath(basescript_dir); % add the basescripts to path if not already done
 % valid FSLDIR and documents an optional manual FSL-path override.
 if ~isfile([Auto_CICADA_dir, '/../startup_fsl_CICADA_path.m'])
 	fprintf(['Cannot find ', Auto_CICADA_dir, '/../startup_fsl_CICADA_path.m !!!\n'])
-	return
+	error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 run([Auto_CICADA_dir, '/../startup_fsl_CICADA_path.m']) % sets up FSL and Matlab, if not done already
@@ -39,37 +42,30 @@ run([Auto_CICADA_dir, '/../startup_fsl_CICADA_path.m']) % sets up FSL and Matlab
 % Now, check for required variables
 if ~exist('output_dir', 'var') || ~ischar(output_dir)
     fprintf('ERROR: Missing an output_dir specification or is not a character array!\n')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 if ~exist('despike', 'var') || ~ismember(despike, [0 1])
     despike = 0;
 end
 
-% now create a diary log in output dir and record everything per output:
-log_dir = [output_dir, '/logs'];
-if isfolder(log_dir)
-    rmdir(log_dir, 's')
-end
-mkdir(log_dir)
-date_label = char(datetime('today'));
-diaryfile = [log_dir, '/Auto_CICADA_', date_label, '_log'];
-diary(diaryfile)
-
 if ~exist('funcfile', 'var') || ~ischar(funcfile)
     fprintf('ERROR: Missing a funcfile specification or is not a character array!\n')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 if ~exist('funcmask', 'var') || ~ischar(funcmask)
     fprintf('ERROR: Missing a funcmask specification or is not a character array!\n')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 if ~exist('confoundsfile', 'var') || ~ischar(confoundsfile)
     fprintf('ERROR: Missing a confoundsfile or is not a character array!\n')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
+
+assert(isfile(funcfile) && isfile(funcmask) && isfile(confoundsfile), ...
+    'CICADA:MissingInput', 'BOLD, mask and confounds must exist.');
 
 % Optional timing settings: backward compatible with old calls.
 if nargin < 16 || isempty(task_timing_options)
@@ -81,6 +77,11 @@ assert(isstruct(task_timing_options) && isscalar(task_timing_options), ...
     'task_timing_options must be a scalar struct.');
 
 % Discover the ORIGINAL preprocessed-BOLD JSON before despiking.
+original_json = '';
+if endsWith(funcfile, '_desc-preproc_bold.nii.gz')
+    candidate = regexprep(funcfile, '\.nii\.gz$', '.json');
+    if isfile(candidate), original_json = candidate; end
+end
 has_reference = isfield(task_timing_options, ...
     'TaskSamplingReference') && ...
     ~isempty(task_timing_options.TaskSamplingReference);
@@ -92,9 +93,7 @@ has_json = isfield(task_timing_options, ...
 if ~has_reference && ~has_json && ...
         endsWith(funcfile, '_desc-preproc_bold.nii.gz')
 
-    original_json = regexprep(funcfile, '\.nii\.gz$', '.json');
-
-    if isfile(original_json)
+    if ~isempty(original_json)
         task_timing_options.PreprocBoldJSON = original_json;
         fprintf('Found preprocessed-BOLD timing metadata: %s\n', ...
             original_json);
@@ -167,6 +166,35 @@ if redo_mel == 1
     mel_fol = 'x'; % initilaize it the same was as the basescript would
 end
 
+% Validate explicitly supplied anatomy/events before changing managed outputs.
+inputs = {funcfile, funcmask, confoundsfile, anatfile, anatmask, ...
+    gm_prob, wm_prob, csf_prob, task_events_file, compare_file, original_json, mel_fol};
+if has_json
+    inputs{end+1} = task_timing_options.PreprocBoldJSON;
+end
+for k = 4:8
+    assert(strcmp(inputs{k}, 'x') || isfile(inputs{k}), ...
+        'CICADA:MissingAnatomy', 'Missing anatomy input: %s', inputs{k});
+end
+if ischar(task_events_file) && ~isempty(task_events_file) && ...
+        ~strcmp(task_events_file, 'x')
+    assert(isfile(task_events_file), 'Missing events file: %s', task_events_file);
+end
+% Explicit Auto runs replace managed results; batch skip/resume is external.
+cicada_prepare_rerun(output_dir, 'auto', inputs);
+
+% now create a diary log in output dir and record everything per output:
+log_dir = [output_dir, '/logs'];
+if isfolder(log_dir)
+    rmdir(log_dir, 's')
+end
+mkdir(log_dir)
+date_label = char(datetime('today'));
+diaryfile = [log_dir, '/Auto_CICADA_', date_label, '_log'];
+diary(diaryfile)
+
+diary_cleanup = onCleanup(@() diary('off')); %#ok<NASGU>
+
 % if applicable, despike first
 if despike == 1
 
@@ -185,7 +213,7 @@ if despike == 1
     if ~isfile(gm_prob)
         fprintf(['ERROR: Cannot find GM probability map for despiking: ', ...
             gm_prob, '\n'])
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 
     cut2 = 6; % CICADA-tested localedit spikiness threshold -> cut2 = 6.
@@ -227,7 +255,14 @@ if status ~= 0
         fprintf(2, '\nCICADA_1 command output:\n%s\n', cmdout_CICADA_1);
     end
     diary off
-    return
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
+end
+
+% Stage 1 sees the despiked filename, not the original fMRIPrep filename.
+% Preserve the actual upstream sidecar (not an arbitrary timing override).
+if ~isempty(original_json)
+    [ok,msg] = copyfile(original_json, fullfile(output_dir, 'funcfile_preproc_bold.json'), 'f');
+    assert(ok, 'Cannot preserve upstream BOLD JSON: %s', msg);
 end
 
 fprintf('Done with CICADA_1\n\n')

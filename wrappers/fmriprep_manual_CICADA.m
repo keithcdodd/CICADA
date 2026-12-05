@@ -24,7 +24,7 @@ output_dir = [cicada_dir, '/sub-', sub_id, '/ses-', ses_id, '/', task_name];
 
 if ~isfolder(output_dir)
     fprintf(['Cannot find output_dir (task_dir) at ' output_dir, '. Is your folder structure wrong perhaps?'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 % Now check for non-necessary variables
@@ -45,7 +45,7 @@ else
     
         if isempty(compare_file)
             fprintf('No valid compare file anywhere we could find... that should not happen in this script!\nDid you run this before Auto CICADA?\n')
-            return
+            error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
         end
         
     end
@@ -71,7 +71,7 @@ if ~exist('IC_manual_checker', 'var') || isempty(IC_manual_checker) || ~isfile(I
             IC_manual_checker = [output_dir, '/ic_manual_selection/IC_manual_checker.csv'];
     else
         fprintf('Cannot find IC_manual_checker. Exiting...\n')
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 end
 

@@ -30,7 +30,7 @@ support_options = cicada_support_options(support_options);
 % check output_dir exists 
 if ~isfolder(output_dir)
     fprintf('ERROR: output_dir does not exist!')
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 % read in task name, session name, and subject name based on default folder
@@ -44,7 +44,7 @@ end
 
 if ~isfolder(mel_fol)
     fprintf(['Cannot find melodic folder at ' mel_fol, '\n'])
-    return;
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 % Generate direct-data reliability products if they are absent or overwrite
@@ -74,12 +74,12 @@ if ~exist('IC_manual_checker', 'var')
             IC_manual_checker = [output_dir, '/ic_manual_selection/IC_manual_checker.csv'];
     else
         fprintf('Cannot find IC_manual_checker. Exiting...\n')
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 else
     if ~isfile(IC_manual_checker)
         fprintf(['Could not find ', IC_manual_checker, ' ... Exiting...\n'])
-        return
+        error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
     end
 end
 
@@ -87,7 +87,7 @@ end
 manual_table = readtable(IC_manual_checker);
 if ~isfile([output_dir, '/ic_auto_selection/DecisionVariables_Auto.mat'])
     fprintf('Cannot find ic_auto_selection/DecisionVariables_Auto.mat ... Exiting ...\n')
-    return
+    error('CICADA:ProcessingFailed', 'Processing stopped; see preceding diagnostic.');
 end
 
 current_output_dir = output_dir;
@@ -148,6 +148,12 @@ assert((isnumeric(manual_labels) || islogical(manual_labels)) ...
     'Manual SignalLabel must contain only 0 or 1.');
 
 fprintf('Manual IC checker matches AutoCICADA identifiers, as needed.\n');
+
+% Preserve Auto and the supplied Manual checker; replace Manual products.
+cicada_prepare_rerun(task_dir, 'manual', {IC_manual_checker, mel_fol});
+if ~isfolder(fullfile(task_dir, 'ic_manual_selection'))
+    mkdir(fullfile(task_dir, 'ic_manual_selection'));
+end
 
 % do some extra work to make sure we have the same columns as auto table
 % First, make sure the sort of the manual table is the same as the auto
@@ -289,8 +295,8 @@ niftiwrite(cast(signal_and_noise_overlap, 'single'), 'SignalandNoiseICOverlap', 
 % Historical regional signal-IC evidence mask. This is component-derived
 % evidence, not a direct proof of voxelwise BOLD reliability. Preserve the
 % legacy sigma=6 mm smoothing (approximately 14.1 mm FWHM) for reproducibility.
-call_fsl('fslmaths SignalICOverlap.nii.gz -s 6 -mul funcmask.nii.gz SignalICOverlap_prob_smoothed.nii.gz');
-call_fsl('fslmaths SignalICOverlap_prob_smoothed.nii.gz -thrP 50 -bin funcmask_CICADA_manual_signal_constrained.nii.gz'); % threshold and binarize for a nice data-driven mask
+cicada_call_fsl_checked('fslmaths SignalICOverlap.nii.gz -s 6 -mul funcmask.nii.gz SignalICOverlap_prob_smoothed.nii.gz');
+cicada_call_fsl_checked('fslmaths SignalICOverlap_prob_smoothed.nii.gz -thrP 50 -bin funcmask_CICADA_manual_signal_constrained.nii.gz'); % threshold and binarize for a nice data-driven mask
 
 % Write out the max noise ICs where we are in gray matter and noise is
 % currently more represented, and vice versa. Can help in identifying
@@ -336,9 +342,8 @@ movefile *IC_manual_checker.* ic_manual_selection
 movefile *_manual_* ic_manual_selection
 movefile *_Manual.* ic_manual_selection
 
-if ~isfile('./ic_manual_selection/IC_manual_checker.csv')
-    movefile(IC_manual_checker, "ic_manual_selection")
-end
+assert(isfile('./ic_manual_selection/IC_manual_checker.csv'), ...
+    'Manual checker was not published.');
 
 % Add explicit local cores and modestly smoothed regional evidence after the
 % raw overlap maps have reached their permanent selection-folder paths.
@@ -364,7 +369,7 @@ fsl_regfilt_command = ['fsl_regfilt -i ', task_dir, '/funcfile.nii.gz -f ', ...
     ' -d ', mel_fol, '/melodic_mix -m ', ...
     task_dir, '/funcmask.nii.gz -o ', prefix, '_', CICADA_tag, '_', suffix];
 fprintf(['Running: ', fsl_regfilt_command, '\n'])
-[~, ~] = call_fsl(fsl_regfilt_command);
+cicada_call_fsl_checked(fsl_regfilt_command);
 
 % Now put things in cleaned_dir, and also get cleaned_filename
 cleaned_dir = [task_dir, '/cleaned'];
