@@ -1,4 +1,4 @@
-%% Example: independent ROI mean-BOLD time series (no atlas dependency)
+%% Extract mean BOLD time series from regions of interest (ROIs)
 % Can be useful for resting-state or task-based connectivity analysis
 % Run after an fMRI scan is already processed. ROI extraction is a
 % SEPARATE descriptive utility; it does not run ICA, task GLM or Group QC.
@@ -6,36 +6,43 @@
 % Group-prepared scan. For small anatomical ROIs, prefer non-smoothed data.
 % Atlas geometry must already match BOLD: There is no implicit resampling.
 %
-% 1. EDIT PATHS. ROI files may be in any atlas, not just Brainnetome.
-cicadaRepo = '/ABS/PATH/TO/CICADA';
-scanDir = '/ABS/PATH/TO/derivatives/cicada/sub-001/ses-01/taskname_run-01';
-boldFile = '/ABS/PATH/TO/UNSMOOTHED_CICADA_BOLD.nii.gz';
+% 1. EDIT PATHS. ROI files may be in any atlas.
+cicadaRepo = '/path/to/CICADA';
+cicadaDir = '/path/to/project/bids_data/derivatives/cicada';
+subject = '001'; session = '01'; task = 'rest';
+scanDir = fullfile(cicadaDir,['sub-' subject],['ses-' session],task);
+boldFile = fullfile(scanDir,'cleaned',sprintf( ...
+    'sub-%s_ses-%s_task-%s_CICADA_auto_nonagg_bold.nii.gz',subject,session,task));
+% Edit boldFile to the exact Manual or unsmoothed Group NIfTI if needed.
 
-% Examples: a labeled parcellation (one ROI per positive integer label)
-% and optional probabilistic/weighted maps (one ROI per 3-D/4-D volume).
-roiFiles = { ...
-    '/ABS/PATH/TO/MY_INTEGER_LABELED_ATLAS.nii.gz', ...
-    '/ABS/PATH/TO/MY_WEIGHTED_ROI_STACK.nii.gz'};
-roiTypes = {'labels', 'weighted'}; % or 'binary' for 3-D/4-D 0/1 masks
+% Choose your ROI file. A labeled atlas has one positive integer per region.
+roiFiles = {'/path/to/labeled_atlas.nii.gz'};
+roiTypes = {'labels'};
+% For a binary mask use 'binary', or for a weighted map use 'weighted'.
+% You may also supply multiple files, with one type per file. A 4-D mask
+% or weight file defines one ROI per volume.
 
-resultDir = '/ABS/PATH/TO/NEW_ROI_RESULTS_DIRECTORY';
+resultDir = '/path/to/NEW_ROI_RESULTS_DIRECTORY';
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% usually do not need to edit anything below here
 
 % Add only the public entry folder; helpers are added/restored internally.
 addpath(fullfile(cicadaRepo, 'roi'), '-begin');
 
-% 2. Config: require the scan's canonical quality mask by default.
+% 2. Use the scan's analysis-quality mask to exclude unreliable voxels.
 % This is DISTINCT from CICADA's broad funcmask.nii.gz used for ICA.
 cfg = struct();
 cfg.boldFile = boldFile;
 cfg.roiFiles = roiFiles;
 cfg.roiTypes = roiTypes;
 cfg.scanDir = scanDir;     % resolves funcmask_constrained.nii.gz
-% Alternatively: cfg.qualityMaskFile = '/ABS/PATH/TO/ALIGNED_MASK.nii.gz';
+% Alternatively: cfg.qualityMaskFile = '/path/to/ALIGNED_MASK.nii.gz';
 % Omit a quality mask ONLY deliberately: cfg.allowNoQualityMask = true;
 cfg.minCoverageFraction = 0; % user-defined, no validated universal cutoff
 cfg.minValidVoxels = 1;
 
-% 3. Dry run: validate atlas geometry/types and inspect raw mask coverage.
+% 3. Check that the ROI images align and inspect usable voxel coverage.
 cfg.dryRun = true;
 P = cicada_roi_timeseries(cfg);
 disp(P.coverage);
@@ -54,5 +61,8 @@ if doExtractAndExport
     disp(R.coverage);
 end
 
-% NOTE: this utility does not compute ROI contrast beta/variance or
-% significance maps. It extracts descriptive, QC-screened BOLD means.
+% This extracts mean BOLD time series, not task contrast maps or statistical
+% significance. Check the coverage results before analyzing the time series.
+
+% Compute correlations or task-adjusted connectivity separately; choose
+% whether to retain task responses based on the scientific question.

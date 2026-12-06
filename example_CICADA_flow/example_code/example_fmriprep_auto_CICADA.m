@@ -1,40 +1,38 @@
-% Example code that would work with the files and file structure shown
-% in the example image. This is provided to help user(s) set up their own
-% data and function calls. This function uses the file structure to
-% properly call Auto_CICADA wrapper function. 
+%% Automatic CICADA: edit paths and start with a small set of scans
+% After Auto, use example_Group_CICADA.m for Group QC. For selective IC
+% review use example_Group_CICADA_Review.m; reviewing every scan manually
+% is optional. Use the fMRIPrep example to locate inputs automatically, or the direct
+% Auto example to specify individual image paths in the loop below.
 
-
-CICADA_script_path = '/Users/keithdodd/GitHub/CICADA';
+CICADA_script_path = '/path/to/CICADA';
 addpath(genpath(CICADA_script_path))
-base_dir = '/Users/keithdodd/test_CICADA';
+base_dir = '/path/to/project';
 
 
-redo_mel = 0; % don't redo melodic if previously done:
+redo_mel = 0; % reuse compatible ICA results (MELODIC); 1 = rerun ICA
 mel_fol = [];
 
 cicada_dir = [base_dir, '/bids_data/derivatives/cicada'];
-sub_ids = {'107', '158'};
+sub_ids = {'001', '002'};
 ses_id = '01'; % which scan has the functional scan
 anat_ses_id = '01'; % which session has the anatomical scan of interest
-task_name = 'rest';
+task_name = 'rest'; % e.g. 'nback_run-01' for a task with a run number
 fmriprep_dir = [base_dir, '/bids_data/derivatives/fmriprep'];
 template_space = 'MNI152NLin6Asym';
 template_res = '';  % Automatic if exactly one resolution matches.
                % Or specify '02', '2', '1', etc.
-task_timing_options = struct();
+task_timing_options = struct(); % leave empty to use timing from the fMRI derivative metadata
 
-% to compare to your own data, you can set compare_files to a different
-% full filepath for each subject you want to compare (same length as
-% sub_ids)
-% alternatively, you can feed it one of the valid compare_tags for standard
-% comparison: '6p', '8p', '12p', '16p', '18p', '24p', '28p', '30p', '32p', or '36p'
-% '8p' is the standard 8 parameter regression (6 motion + CSF + WM)!
+% QC comparison: 8p = 6 motion parameters + CSF + white matter.
+% Other supported options include 6p, 12p, 16p, 18p, 24p, 28p, 30p,
+% 32p and 36p. Or give a comparison image path for each subject.
 compare_files = {'8p'};
 
-% For task events file, can either supply one fullfile path that applies to
-% all data being examined, or one unique task event file per subject/data
-% (similar to compare_files)
-task_events_files = {};
+% For task fMRI, provide the events TSV used to describe the task timing.
+% One shared file is fine if timing is identical; otherwise give one per scan.
+task_events_files = {}; % rest
+% task_events_files = {'/path/to/shared_nback_events.tsv'}; % identical timing
+% Or supply one events TSV per subject, in sub_ids order.
 
 % Set despike to 1 to conservatively despike the fMRI data before ICA.
 % CICADA uses sparse, GM-only AFNI-inspired localedit despiking to reduce
@@ -44,6 +42,7 @@ task_events_files = {};
 despike = 0;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% usually do not need to edit anything below this point
 if isempty(compare_files)
     compare_files = {'8p'}; % if just doing default or forgot to set the parameter
 end

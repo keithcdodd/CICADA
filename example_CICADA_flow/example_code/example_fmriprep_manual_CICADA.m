@@ -1,31 +1,28 @@
-% Example code that would work with the files and file structure shown
-% in the example image. This is provided to help user(s) set up their own
-% data and function calls. This function uses the file structure to
-% properly call Manual_CICADA wrapper function. 
+%% Manual CICADA: independent per-scan review (optional)
+% For selective review following Group QC, prefer example_Group_CICADA_Review.m.
+% For independent manual review, inspect the MELODIC maps/time courses and
+% IC_auto_checker.csv. Save a separate IC_manual_checker.csv with the same
+% structure (SignalLabel: 1 signal, 0 noise); never overwrite Auto labels.
+% Run only for scans whose Manual classifications you have verified.
 
-% may need to change location/name for IC_manual_checker in for loop
-
-
-CICADA_script_path = '/Users/keithdodd/GitHub/CICADA';
+CICADA_script_path = '/path/to/CICADA';
 addpath(genpath(CICADA_script_path))
-base_dir = '/Users/keithdodd/test_CICADA';
+base_dir = '/path/to/project';
 
 mel_fol = [];
 
 cicada_dir = [base_dir, '/bids_data/derivatives/cicada'];
-sub_ids = {'132', '135', '140'};
+sub_ids = {'001', '002', '003'};
 ses_id = '01'; % which scan has the functional scan
-task_name = 'rest';
+task_name = 'rest'; % e.g. 'nback_run-01'
 
-% to compare to your own data, you can set compare_files to a different
-% full filepath for each subject you want to compare (same length as
-% sub_ids)
-% alternatively, you can feed it one of the valid compare_tags for standard
-% comparison: '6p', '8p', '12p', '16p', '18p', '24p', '28p', '30p', '32p', or '36p'
-% '8p' is the standard 8 parameter regression (6 motion + CSF + WM)!
+% QC comparison: 8p = 6 motion parameters + CSF + white matter.
+% Other supported options include 6p, 12p, 16p, 18p, 24p, 28p, 30p,
+% 32p and 36p. Or give a comparison image path for each subject.
 compare_files = {'8p'};
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% usually do not need to edit below here
 
 if isempty(compare_files)
     compare_files = {'8p'}; % if just doing default or forgot to set the parameter

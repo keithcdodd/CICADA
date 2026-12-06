@@ -1,52 +1,35 @@
-% Example code that would work with the files and file structure shown
-% in the example image. This is provided to help user(s) set up their own
-% data and function calls.
+%% Automatic CICADA: edit paths and start with a small set of scans
+% After Auto, use example_Group_CICADA.m for Group QC. For selective IC
+% review use example_Group_CICADA_Review.m; reviewing every scan manually
+% is optional. Use the fMRIPrep example to locate inputs automatically, or the direct
+% Auto example to specify individual image paths in the loop below.
 
-% Note: After Auto_CICADA is successful you have two choices:
-% (1) Complete Automatic CICADA testing by running something similar to example_Group_CICADA.m
-% which runs cicada_group_qc.m to finish with Group CICADA. Make sure
-% file_tag = '_auto_'
-% (2) If you want to fully perform manual ICA denoising through CICADA, you can do the following: 
-% (2a) Manually adjust the SignalLabels in IC_auto_checker.csv in the ic_auto_checker directory for each cicada dataset and save the changes as IC_manual_checker.csv,
-% (2b) Then run example_Manual_CICADA.m
-% (2c) Now just run Group CICADA with example_Group_CICADA.m. Make sure
-% file_tag = '_manual_'; 
-
-% Calling either fmriprep_auto_CICADA.m or Auto_CICADA.m should work with
-% the appropriate inputs if everything is configured correctly
-
-% Auto_CICADA.m is more applicable to different groupings of data, so will
-% use that here
-
-
-CICADA_script_path = '/Users/keithdodd/GitHub/CICADA';
+CICADA_script_path = '/path/to/CICADA';
 addpath(genpath(CICADA_script_path))
-base_dir = '/Users/keithdodd/test_CICADA';
+base_dir = '/path/to/project';
 template_space = 'MNI152NLin6Asym';
 res = '2'; % depending on your BIDS naming for res
 
-redo_mel = 0; % don't redo melodic if previously done:
+redo_mel = 0; % reuse compatible ICA results (MELODIC); 1 = rerun ICA
 mel_fol = [];
 
 
 cicada_dir = [base_dir, '/bids_data/derivatives/cicada'];
-sub_ids = {'132', '135', '140'};
+sub_ids = {'001', '002', '003'};
 
-% to compare to your own data, you can set compare_files to a different
-% full filepath for each subject you want to compare (same length as
-% sub_ids)
-% alternatively, you can feed it one of the valid compare_tags for standard
-% comparison: '6p', '8p', '12p', '16p', '18p', '24p', '28p', '30p', '32p', or '36p'
-% '8p' is the standard 8 parameter regression (6 motion + CSF + WM)!
+% QC comparison: 8p = 6 motion parameters + CSF + white matter.
+% Other supported options include 6p, 12p, 16p, 18p, 24p, 28p, 30p,
+% 32p and 36p. Or give a comparison image path for each subject.
 compare_files = {'8p'};
 
-% For task events file, can either supply one fullfile path that applies to
-% all data being examined, or one unique task event file per subject/data
-% (similar to compare_files)
-task_events_files = {};
+% For task fMRI, provide the events TSV used to describe the task timing.
+% One shared file is fine if timing is identical; otherwise give one per scan.
+task_events_files = {}; % rest
+% task_events_files = {'/path/to/shared_nback_events.tsv'}; % identical timing
+% Or supply one events TSV per subject, in sub_ids order.
 
 ses_id = '01';
-task_name = 'rest';
+task_name = 'rest'; % e.g. 'nback_run-01' for a task with a run number
 fmriprep_dir = [base_dir, '/bids_data/derivatives/fmriprep'];
 
 % Set despike to 1 to conservatively despike the fMRI data before ICA.
@@ -55,8 +38,10 @@ fmriprep_dir = [base_dir, '/bids_data/derivatives/fmriprep'];
 % The tested CICADA default uses cut2 = 6. Despiking remains optional and
 % was not used as part of the original CICADA publication.
 despike = 0;
+task_timing_options = struct(); % leave empty to use timing from the fMRI derivative metadata which is recommended
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% usually do not need to edit anything below here
 
 if isempty(compare_files)
     compare_files = {'8p'}; % if just doing default or forgot to set the parameter
@@ -126,5 +111,5 @@ for i = 1:length(sub_ids)
     % default tolerance
     tolerance = 5;
 
-    Auto_CICADA(output_dir, funcfile, funcmask, confoundsfile, redo_mel, mel_fol, compare_file, task_events_file, anatfile, anatmask, gm_prob, wm_prob, csf_prob, tolerance, despike)
+    Auto_CICADA(output_dir, funcfile, funcmask, confoundsfile, redo_mel, mel_fol, compare_file, task_events_file, anatfile, anatmask, gm_prob, wm_prob, csf_prob, tolerance, despike, task_timing_options)
 end

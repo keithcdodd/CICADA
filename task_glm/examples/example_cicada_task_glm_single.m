@@ -1,18 +1,20 @@
 %% Example: optional CICADA task GLM for ONE completed task scan
 % Copy/modify this script. It should be run after Automatic or Manual CICADA.
-% COPE and provisional VARCOPE.
+% Exports contrast estimates (COPE) and provisional variance estimates
+% (VARCOPE); not calibrated significance maps.
 % For Group-prepared BOLD, use example_cicada_task_glm_group_matched.m.
 
+cicadaRepo = '/path/to/CICADA';
+addpath(fullfile(cicadaRepo,'task_glm'),'-begin');
+
 cfg = struct();
-cfg.bidsRoot = '/path/to/bids_data';
-cfg.subject = 'sub-001';
-cfg.session = 'ses-01';
-cfg.runFolder = 'taskname_run-01';
+cicadaDir = '/path/to/bids_data/derivatives/cicada';
+cfg.scanDir = fullfile(cicadaDir,'sub-001','ses-01','nback_run-01');
 cfg.icSelection = 'auto';  % 'manual' if Manual CICADA was completed
 cfg.inputMode = 'original_joint'; % original BOLD + joint ICA-noise model
 
-cfg.namedContrasts = struct('name','contrastname', ...
-    'conditions',{{'condition1','condition2'}},'weights',[1,-1]); % condition1-condition2
+cfg.namedContrasts = struct('name','TwoBack_minus_ZeroBack', ...
+    'conditions',{{'two_back','zero_back'}},'weights',[1,-1]); % two_back - zero_back
 cfg.driftModel = 'cosine';  % or 'polynomial'
 cfg.highPassHz = 0.008;    % for cosine only; choose before inspecting results
 cfg.model = 'AR1';         % or 'AR2' (exploratory covariance models)
@@ -21,7 +23,7 @@ cfg.resultRoot = '/path/to/separate/task_glm_results';
 % Safe first pass: verify the design without fitting or writing files.
 cfg.dryRun = true;
 P = cicada_task_glm(cfg);
-fprintf('Original-joint task-GLM preflight: %s\n', P.status);
+fprintf('Task GLM input check: %s\n', P.status);
 
 % Deliberate opt-in to a FULL first-level fit and export. This loads the
 % entire 4-D image; check memory first. Output must be a NEW location.
@@ -34,5 +36,5 @@ if doFullFitAndExport
     cfg.allowAllVoxels = true;
     cfg.allowLargeRun = true;
     R = cicada_task_glm(cfg);
-    fprintf('Original-joint first-level export: %s\n', R.status);
+    fprintf('Task GLM export: %s\n', R.status);
 end

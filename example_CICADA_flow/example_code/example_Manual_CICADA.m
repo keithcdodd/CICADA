@@ -1,37 +1,28 @@
-% to test that the manual checker works
+%% Manual CICADA: independent per-scan review (optional)
+% For selective review following Group QC, prefer example_Group_CICADA_Review.m.
+% For independent manual review, inspect the MELODIC maps/time courses and
+% IC_auto_checker.csv. Save a separate IC_manual_checker.csv with the same
+% structure (SignalLabel: 1 signal, 0 noise); never overwrite Auto labels.
+% Run only for scans whose Manual classifications you have verified.
 
-% you will need to create an IC_manual_checker.csv that is in the same
-% location, and in the same format as, IC_auto_checker.csv. The idea is
-% that you open IC_auto_checker.csv, carefully review the SignalLabels (1
-% is signal, 0 is noise) using manual ICA denoising guidelines, melodic
-% report, and opening the melodic file on the anatomical, for example on
-% fsleyes, then adjust the IC_auto_checker.csv SignalLabel(s) if needed,
-% then resave the file as IC_manual_checker.csv.
-
-% you might have to change the location of ic_manual_checker in the for
-% loop depending on where you saved it, or how you named it.
-
-CICADA_script_path = '/Users/keithdodd/GitHub/CICADA';
+CICADA_script_path = '/path/to/CICADA';
 addpath(genpath(CICADA_script_path))
-base_dir = '/Users/keithdodd/test_CICADA';
+base_dir = '/path/to/project';
 
 
-redo_mel = 0; % don't redo melodic if previously done:
 
 cicada_dir = [base_dir, '/bids_data/derivatives/cicada'];
-sub_ids = {'132', '135', '140'};
+sub_ids = {'001', '002', '003'};
 ses_id = '01';
-task_name = 'rest';
+task_name = 'rest'; % e.g. 'nback_run-01'
 
-% to compare to your own data, you can set compare_files to a different
-% full filepath for each subject you want to compare (same length as
-% sub_ids)
-% alternatively, you can feed it one of the valid compare_tags for standard
-% comparison: '6p', '8p', '12p', '16p', '18p', '24p', '28p', '30p', '32p', or '36p'
-% '8p' is the standard 8 parameter regression (6 motion + CSF + WM)!
+% QC comparison: 8p = 6 motion parameters + CSF + white matter.
+% Other supported options include 6p, 12p, 16p, 18p, 24p, 28p, 30p,
+% 32p and 36p. Or give a comparison image path for each subject.
 compare_files = {'8p'};
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% usually do not need to edit below here
 
 if isempty(compare_files)
     compare_files = {'8p'}; % if just doing default or forgot to set the parameter
