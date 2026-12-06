@@ -94,8 +94,9 @@ queueCfg=rmfield(cfg,intersect(fieldnames(cfg), ...
      'AcceptAutoWithoutManual','ProposedCheckerFile','ExpectedAutoSHA256', ...
      'ExpectedGroupSHA256','ExpectedLogSHA256', ...
      'ReviewInputSource','ReviewInputFile','ExpectedReviewInputSHA256', ...
-     'AllowDiscretionaryReview','DiscretionaryReason'}));
-R=cicada_group_review_queue(queueCfg);
+     'AllowDiscretionaryReview','DiscretionaryReason', ...
+     'AllowReReview','ReReviewReason','ExpectedPriorReviewStatus'}));
+[R,producerFiles,groupHash]=cicada_group_review_queue(queueCfg,true,keys);
 [found,qix]=ismember(keys,R.Queue.scan_key);
 assert(all(found),'Scan key missing from frozen Group QC.');
 Q=R.Queue(qix,:);
@@ -116,14 +117,24 @@ if any(discretionary)
         ~contains(upper(discretionaryReason),'PLACEHOLDER'), ...
         'Unflagged review rationale is missing or invalid.');
 end
-assert(all(~Q.review_complete),'Review already recorded; refusing silent overwrite.');
+reReview=isfield(cfg,'AllowReReview') && isequal(cfg.AllowReReview,true);
+reReviewReason='';
+if reReview
+    assert(numel(keys)==1 && ~isempty(proposal) && ~isempty(reviewInputSource) && ...
+        isfield(cfg,'ReReviewReason') && isfield(cfg,'ExpectedPriorReviewStatus') && ...
+        strcmp(string(cfg.ExpectedPriorReviewStatus),Q.review_status), ...
+        'Re-review requires a source-bound staged proposal and the prior status.');
+    reReviewReason=cicada_group_check_auto_rereview(Q,cfg.ReReviewReason);
+else
+    assert(all(~Q.review_complete),'Review already recorded; refusing silent overwrite.');
+end
 % The authoritative log (not a file's mere existence) is the decision record.
 % For new staged edits, check every IC and all classifier evidence, so a
 % spreadsheet cannot silently change the classifier's quantitative columns.
 if ~isempty(proposal)
     assert(Q.manual_checker_state=="not_prepared", ...
         'A canonical Manual checker already exists; never overwrite a draft.');
-    local_group_auto_selected(cfg,Q,qix);
+    local_group_auto_selected(Q,producerFiles(qix));
     autoPath=fullfile(char(Q.task_directory), ...
         'ic_auto_selection','IC_auto_checker.csv');
     A=readtable(autoPath,'TextType','string');
@@ -155,7 +166,7 @@ else
     assert(~any(noChecker) || acceptWithoutManual, ...
         'No Manual checker: explicit AcceptAutoWithoutManual=true required.');
     for j=find(noChecker(:)).'
-        local_group_auto_selected(cfg,Q(j,:),qix(j));
+        local_group_auto_selected(Q(j,:),producerFiles(qix(j)));
     end
     isChanged=Q.manual_checker_state=="labels_changed";
 end
@@ -167,8 +178,10 @@ assert(~any(isChanged & Q.manual_artifacts_present), ...
 logPath=char(string(cfg.ReviewLogFile));
 assert(isfile(logPath),'Authoritative log is missing.');
 local_expected(cfg,'ExpectedLogSHA256',logPath);
-local_expected(cfg,'ExpectedGroupSHA256', ...
-    fullfile(char(string(cfg.GroupDir)),'group_qc.mat'));
+if isfield(cfg,'ExpectedGroupSHA256') && ~isempty(cfg.ExpectedGroupSHA256)
+    assert(strcmp(groupHash,lower(char(string(cfg.ExpectedGroupSHA256)))), ...
+        'Source file changed since staging (ExpectedGroupSHA256).');
+end
 if ~isempty(proposal)
     local_expected(cfg,'ExpectedAutoSHA256', ...
         fullfile(char(Q.task_directory),'ic_auto_selection','IC_auto_checker.csv'));
@@ -188,9 +201,14 @@ logged=strip(string(L.scan_key));
 assert(numel(unique(logged))==height(L),'Duplicate keys in review log.');
 [found,lix]=ismember(keys,logged);
 assert(all(found),'Scan absent from authoritative review log.');
-assert(all(ismember(lower(strip(string(L.review_status(lix)))), ...
-    ["pending","not_recorded","missing",""])), ...
-    'Existing review log contains a nonpending decision; refusing overwrite.');
+priorStatuses=lower(strip(string(L.review_status(lix))));
+if reReview
+    assert(isscalar(priorStatuses) && strcmp(priorStatuses,Q.review_status), ...
+        'Prior review status changed; start a new stage.');
+else
+    assert(all(ismember(priorStatuses,["pending","not_recorded","missing",""])), ...
+        'Existing review log contains a nonpending decision; refusing overwrite.');
+end
 
 when=datestr(now,'yyyy-mm-dd');
 newStatuses=repmat("reviewed_auto_accepted",numel(keys),1);
@@ -311,7 +329,7 @@ assert(strcmp(local_sha(backup),originalLogHash), ...
 event=struct();
 event.Schema='cicada_group_review_event_v02';
 event.GroupDir=char(string(cfg.GroupDir));
-event.GroupQCSHA256=local_sha(fullfile(char(string(cfg.GroupDir)),'group_qc.mat'));
+event.GroupQCSHA256=groupHash;
 event.ReviewLog=logPath;
 event.PreviousLogSHA256=originalLogHash;
 event.TimestampLocal=datestr(now,'yyyy-mm-ddTHH:MM:SS.FFF');
@@ -330,6 +348,9 @@ event.StagedProposalUsed=~isempty(proposal);
 event.OutlierAtReview=cellstr(string(Q.cicada_outlier));
 event.DiscretionaryReview=any(discretionary);
 event.DiscretionaryReason=discretionaryReason;
+event.ReReview=reReview;
+event.ReReviewReason=reReviewReason;
+event.PreviousStatuses=cellstr(priorStatuses);
 event.ReviewInputSource=reviewInputSource;
 event.ReviewInputSHA256=reviewInputSHA;
 event.ReviewInputSnapshot=reviewInputSnapshot;
@@ -348,8 +369,8 @@ for k=1:numel(keys)
     end
 end
 local_expected(cfg,'ExpectedLogSHA256',logPath);
-local_expected(cfg,'ExpectedGroupSHA256', ...
-    fullfile(char(string(cfg.GroupDir)),'group_qc.mat'));
+assert(strcmp(groupHash,local_sha(fullfile(char(string(cfg.GroupDir)),'group_qc.mat'))), ...
+    'Group QC changed during sign-off; refusing commit.');
 if ~isempty(reviewInputSource)
     assert(strcmp(reviewInputSHA,local_sha(reviewInputFile)), ...
         'Approved review input changed before log publication.');
@@ -361,6 +382,7 @@ end
 % Snapshot receipts remain available to diagnose interrupted commits.
 publishedChecker='';
 try
+    if reReview, cicada_group_check_auto_rereview(Q,reReviewReason); end
     if ~isempty(proposal) && any(isChanged)
         dest=canonicalManual{1};
         assert(~isfile(dest), 'A Manual checker appeared concurrently; abort.');
@@ -419,18 +441,13 @@ fprintf('Recorded %d human review decisions. Prior TSV backed up in:\n%s\n', ...
     numel(keys),eventDir);
 end
 
-function local_group_auto_selected(cfg,Q,groupIndex)
-% Unchanged-Auto acceptance/staged proposal must match the EXACT Group
-% producer-selected classification, not an unapproved checker or missing
-% manual output. Fail closed if source provenance is unavailable/stale.
-groupFile=fullfile(char(string(cfg.GroupDir)),'group_qc.mat');
-S=load(groupFile,'Group_QC');
-assert(isfield(S.Group_QC,'Provenance') && ...
-    isfield(S.Group_QC.Provenance,'Runs') && ...
-    numel(S.Group_QC.Provenance.Runs)>=groupIndex && ...
-    isfield(S.Group_QC.Provenance.Runs,'ICSelectionFile'), ...
+function local_group_auto_selected(Q,producerFile)
+% Use the scan-order-validated provenance from this call's queue load.
+% All existing source-hash and final publication guards remain active.
+assert(isscalar(producerFile) && ~ismissing(producerFile) && ...
+    strlength(producerFile)>0, ...
     'Cannot prove that Group selected Auto classifications.');
-path=char(string(S.Group_QC.Provenance.Runs(groupIndex).ICSelectionFile));
+path=char(producerFile);
 [~,name,ext]=fileparts(path);
 assert(strcmp([name ext],'auto_noise_dist_ICs.csv') && isfile(path), ...
     'No verified Group Auto-selected producer noise list.');

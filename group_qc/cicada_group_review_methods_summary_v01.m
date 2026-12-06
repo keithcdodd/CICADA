@@ -390,6 +390,9 @@ end
 [advisorText,advisorWarning]=cicada_group_advisor_methods(Q);
 if strlength(advisorText)>0, parts{end+1}=char(advisorText); end
 if strlength(advisorWarning)>0, warnings(end+1)=advisorWarning; end
+if isfield(Q,'Provenance') && isfield(Q.Provenance,'HistoricalTaskTemporalAdvisor')
+    warnings(end+1)="Original task-advisor evidence was retained from the parent Group run; QC refresh did not reassess the changed subset or issue a new cohort-wide advisor application attestation. Verify original and refreshed producer records before describing advisor-informed selection.";
+end
 % Report ONLY per-run-supported temporal operations, not requested settings.
 prep={};
 matchedRuns=height(R.PerRunProcessing)==n && n>0 && ...

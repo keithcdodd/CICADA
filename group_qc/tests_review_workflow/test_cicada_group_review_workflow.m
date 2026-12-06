@@ -65,7 +65,45 @@ assert(height(C.Result.Pending)==0 && ...
     C.Result.Summary.ManualExecutionPending==2, ...
     'Approved-but-unprocessed Manual scans must remain pending.');
 
+% No real FSL run: pending fixture deliberately lacks required original
+% producer/MELODIC evidence. Batch must reject it before writing anything.
+before=fileread(logPath);
+cfg.Action='manual_batch_run';cfg.ConfirmRun=false;
+local_expect_fail(@()cicada_group_review_workflow(cfg));
+cfg.Action='manual_batch_preflight';
+local_expect_fail(@()cicada_group_review_workflow(cfg));
+assert(strcmp(before,fileread(logPath)) && ...
+    ~isfolder(fullfile(base,'manual_execution_events')));
+% A prior partial execution must block even before producer preflight.
+partial=fullfile(base,'manual_execution_events','manual_test_136_01_rest');
+mkdir(partial);
+try
+    cicada_group_review_workflow(cfg);
+    error('test:UnexpectedSuccess','Expected partial execution to block.');
+catch ME
+    assert(contains(ME.message,'Unresolved prior Manual execution'));
+end
+rmdir(fullfile(base,'manual_execution_events'),'s');
+% Simulate a completed first scan in the log to test resume selection ONLY.
+% Do not treat this fixture as verified scientific execution.
+L=readtable(logPath,'FileType','text','Delimiter','\t','TextType','string');
+L.review_status(1)="reviewed_manual_applied";
+writetable(L,logPath,'FileType','text','Delimiter','\t');
+cfg.ScanKeys=keys(1);cfg.Action='manual_batch_run';cfg.ConfirmRun=true;
+B=cicada_group_review_workflow(cfg);
+assert(B.Result.Completed && B.Result.PreflightPassed && ...
+    isempty(B.Result.ExecutedKeys) && height(B.Result.AlreadyApplied)==1);
+assert(~isfolder(fullfile(base,'manual_execution_events')));
+assert(string(B.Result.AlreadyApplied.scan_key)==keys(1));
+fprintf('PASS: Manual batch confirmation, incomplete producer rejection, partial attempt guard and completed-scan skip.\n');
+
 fprintf('PASS: integrated status/preview/sign-off with optional notes and Manual pending.\n');
+end
+
+function local_expect_fail(f)
+failed=false;
+try, f(); catch, failed=true; end
+assert(failed,'Expected guarded batch action to fail.');
 end
 
 function local_cleanup(path)

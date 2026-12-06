@@ -8,14 +8,14 @@ root=fullfile(base,'cicada');mkdir(root);
 Ldir=fullfile(base,'review_log');mkdir(Ldir);
 W=fullfile(base,'staging');
 keys=["sub-101/ses-01/rest";"sub-102/ses-01/rest"; ...
-    "sub-103/ses-01/rest";"sub-104/ses-01/rest"];
-flags=logical([1;1;1;0]);
-T=table(["101";"102";"103";"104"],repmat("01",4,1), ...
-    repmat("rest",4,1),flags,~flags, ...
+    "sub-103/ses-01/rest";"sub-104/ses-01/rest";"sub-105/ses-01/rest"];
+flags=logical([1;1;1;0;1]);
+T=table(["101";"102";"103";"104";"105"],repmat("01",5,1), ...
+    repmat("rest",5,1),flags,~flags, ...
     'VariableNames',{'subject','session','task', ...
     'cicada_outliers','image_keep'});
 Group_QC=struct('final_qc_table',T);
-for k=1:4
+for k=1:5
     p=fullfile(root,char("sub-"+T.subject(k)),'ses-01','rest');
     mkdir(p);mkdir(fullfile(p,'ic_auto_selection'));
     a=table((1:3)',[1;0;1],(11:13)', ...
@@ -28,9 +28,9 @@ for k=1:4
         'ICSelectionFile',noise); %#ok<AGROW>
 end
 save(fullfile(G,'group_qc.mat'),'Group_QC');
-L=table(keys,repmat("pending",4,1),repmat("",4,1), ...
-    repmat("",4,1),repmat("",4,1),repmat("",4,1), ...
-    repmat("",4,1), ...
+L=table(keys,repmat("pending",5,1),repmat("",5,1), ...
+    repmat("",5,1),repmat("",5,1),repmat("",5,1), ...
+    repmat("",5,1), ...
     'VariableNames',{'scan_key','review_status','final_source_stage', ...
     'manual_change_reason','reviewer_id','reviewed_on','notes'});
 log=fullfile(Ldir,'review_log.tsv');
@@ -46,7 +46,23 @@ auto1=fullfile(root,'sub-101','ses-01','rest', ...
 manual1=fullfile(root,'sub-101','ses-01','rest', ...
     'ic_auto_selection','IC_manual_checker.csv');
 autoHash=local_sha(auto1);
-S=cicada_group_review_stage(cfg);
+% A stale dashboard must not stage a review against a replacement result.
+stale=cfg; stale.ExpectedGroupSHA256=repmat('0',1,64);
+failed=false;
+try, cicada_group_review_stage(stale); catch ME
+    failed=contains(ME.message,'Group QC changed since dashboard opened');
+end
+assert(failed && ~isfolder(W) && ~isfile(manual1) && ...
+    strcmp(local_sha(log),logBefore),'Stale dashboard was not rejected.');
+bad=cfg; bad.OpenStagedCSV='yes';
+failed=false;
+try, cicada_group_review_stage(bad); catch ME
+    failed=contains(ME.message,'OpenStagedCSV must be a scalar logical');
+end
+assert(failed && ~isfolder(W) && strcmp(local_sha(log),logBefore), ...
+    'Invalid spreadsheet option must fail before staging.');
+valid=cfg; valid.ExpectedGroupSHA256=local_sha(fullfile(G,'group_qc.mat'));
+S=cicada_group_review_stage(valid);
 assert(isfolder(S.StageDirectory) && isfile(S.StagedCSV) && ...
     ~isfile(manual1),'Starting staged review unexpectedly wrote Manual checker.');
 assert(strcmp(local_sha(log),logBefore) && ...
@@ -120,7 +136,7 @@ cfg.Action='start';cfg.ScanKey=keys(3);
 cfg=rmfield(cfg,intersect(fieldnames(cfg), ...
     {'StageDirectory','ConfirmCommit','ConfirmManualChanges','ReviewerID'}));
 S3=cicada_group_review_stage(cfg);
-export=fullfile(S3.StageDirectory,'CICADA_FSLeyes_export.txt');
+export=fullfile(S3.StageDirectory,'Untitled');
 fid=fopen(export,'w');
 fprintf(fid,'%s\n','/example/melodic');
 fprintf(fid,'1, Signal, False\n');
@@ -129,10 +145,29 @@ fprintf(fid,'3, Signal, False\n');
 fprintf(fid,'[]\n');
 fclose(fid);
 cfg.Action='preview'; cfg.StageDirectory=S3.StageDirectory;
-cfg.FSLeyesExport=export;
-P3=cicada_group_review_stage(cfg);
+P3=cicada_group_review_stage(cfg); % automatic discovery, no filename hint
 assert(P3.ChangedCount==1 && P3.ProposedSource=="FSLeyes" && ...
     P3.Proposed.IC==2, 'Valid FSLeyes export was not recognized.');
+assert(P3.ReviewInputFile==string(export));
+% Multiple candidates never silently choose the most recent or named file.
+other=fullfile(S3.StageDirectory,'other.labels');
+copyfile(export,other);
+failed=false;
+try, cicada_group_review_stage(cfg); catch ME
+    failed=strcmp(ME.identifier,'CICADA:Review:MultipleExports');
+end
+assert(failed,'Ambiguous exports did not fail closed.');
+cfg.FSLeyesExport=export;
+Psel=cicada_group_review_stage(cfg);
+assert(strcmp(Psel.ProposalFingerprint,P3.ProposalFingerprint));
+% Explicit source path outside this fresh stage is never accepted.
+wrong=cfg;wrong.FSLeyesExport=fullfile(W,'old_labels.txt');
+copyfile(export,wrong.FSLeyesExport);
+failed=false;
+try, cicada_group_review_stage(wrong); catch,failed=true;end
+assert(failed,'Export from outside the current stage was accepted.');
+delete(other);
+
 
 % Two disagreement sources must not silently overwrite each other.
 m=readtable(S3.StagedCSV);
@@ -179,6 +214,90 @@ failed=false;
 try, cicada_group_review_stage(cfg); catch,failed=true; end
 assert(failed && strcmp(local_sha(log),logHash), ...
     'A deferred decision was restaged or changed without reconciliation.');
+
+% A deliberately unchanged FSLeyes export is a real human review, not CSV.
+cfg.ScanKey=keys(5);cfg.Action='start';
+cfg=rmfield(cfg,intersect(fieldnames(cfg), ...
+    {'StageDirectory','ConfirmCommit','ConfirmManualChanges','ReviewerID'}));
+S5=cicada_group_review_stage(cfg);
+export5=fullfile(S5.StageDirectory,'reviewed_any_name.txt');
+fid=fopen(export5,'w');
+fprintf(fid,'/example/melodic\n1, Signal, False\n2, Unclassified noise, True\n3, Signal, False\n[]\n');
+fclose(fid);
+cfg.Action='preview';cfg.StageDirectory=S5.StageDirectory;
+failed=false;
+try, cicada_group_review_stage(cfg); catch,failed=true;end
+assert(failed,'Empty rejected list incorrectly accepted despite Noise label.');
+fid=fopen(export5,'w');
+fprintf(fid,'/example/melodic\n1, Signal, False\n2, Unclassified noise, True\n3, Signal, False\n[2]\n');
+fclose(fid);
+P5=cicada_group_review_stage(cfg);
+assert(P5.ChangedCount==0 && P5.ProposedSource=="FSLeyes");
+% A changed CSV cannot silently override unchanged native evidence.
+C5=readtable(S5.StagedCSV);C5.SignalLabel(1)=0;writetable(C5,S5.StagedCSV);
+failed=false;
+try, cicada_group_review_stage(cfg); catch,failed=true;end
+assert(failed,'Edited CSV vs unchanged native export conflict missed.');
+copyfile(fullfile(S5.StageDirectory,'CICADA_AUTO_REFERENCE.csv'),S5.StagedCSV,'f');
+% Bind approval to exact raw evidence, not just the normalized labels.
+cfg.Action='commit';cfg.ConfirmCommit=true;cfg.ReviewerID='synthetic_tester';
+cfg.ExpectedProposalFingerprint=char(P5.ProposalFingerprint);
+fid=fopen(export5,'a');fprintf(fid,'\n');fclose(fid);
+failed=false;
+try, cicada_group_review_stage(cfg); catch,failed=true;end
+assert(failed && ~isfile(fullfile(S5.StageDirectory,'CICADA_APPROVAL_PROPOSAL.csv')), ...
+    'Raw input change after preview was not rejected before publication.');
+cfg.Action='preview';P5=cicada_group_review_stage(cfg);
+cfg.Action='commit';cfg.ExpectedProposalFingerprint=char(P5.ProposalFingerprint);
+C5=cicada_group_review_stage(cfg);
+assert(C5.Committed && C5.ProposedSource=="FSLeyes");
+eventDir=char(C5.Finalization.EventDirectory);
+receipt=jsondecode(fileread(fullfile(eventDir,'review_event.json')));
+assert(strcmp(receipt.ReviewInputSource,'FSLeyes') && ...
+    strcmp(local_sha(fullfile(eventDir,'approved_input_fsleyes_labels.txt')),local_sha(export5)));
+assert(~isfile(fullfile(root,'sub-105','ses-01','rest','ic_auto_selection','IC_manual_checker.csv')));
+fprintf('PASS: native export discovery, ambiguity, conflict, raw evidence and unchanged attribution.\n');
+
+% A prior Auto acceptance can be intentionally superseded, not silently.
+r=struct('Action','start','GroupDir',G,'CicadaRoot',root, ...
+    'ReviewLogFile',log,'ScanKey',keys(1),'ReviewWorkspaceRoot',W,'LaunchViewer',false);
+priorHash=local_sha(log);
+failed=false;
+try, cicada_group_review_stage(r); catch,failed=true;end
+assert(failed && strcmp(local_sha(log),priorHash),'Implicit re-review was accepted.');
+r.AllowReReview=true;r.ReReviewReason='Reassess IC2 after cohort inspection';
+% Old Manual artifacts (including partial ones) must block even Auto re-review.
+partial=fullfile(root,'sub-101','ses-01','rest','ic_manual_selection');
+mkdir(partial); fid=fopen(fullfile(partial,'partial.txt'),'w');fclose(fid);
+failed=false;
+try, cicada_group_review_stage(r); catch,failed=true;end
+assert(failed && strcmp(local_sha(log),priorHash),'Partial Manual result was ignored.');
+rmdir(partial,'s');
+S6=cicada_group_review_stage(r);
+assert(S6.ReReview && strcmp(local_sha(log),priorHash) && ~isfile(manual1));
+a=readtable(S6.StagedCSV);a.SignalLabel(2)=1;writetable(a,S6.StagedCSV);
+r=rmfield(r,{'AllowReReview','ReReviewReason'}); % authorization from manifest
+r.Action='preview';r.StageDirectory=S6.StageDirectory;
+P6=cicada_group_review_stage(r);
+assert(P6.ReReview && P6.ChangedCount==1 && strcmp(local_sha(log),priorHash));
+r.Action='commit';r.ConfirmCommit=true;r.ConfirmManualChanges=true;
+r.ReviewerID='synthetic_reviewer_2';r.ExpectedProposalFingerprint=char(P6.ProposalFingerprint);
+C6=cicada_group_review_stage(r);
+assert(C6.Committed && isfile(manual1) && strcmp(local_sha(auto1),autoHash));
+prior=readtable(C6.Finalization.BackupLog,'FileType','text','Delimiter','\t','TextType','string');
+assert(prior.review_status(1)=="reviewed_auto_accepted");
+receipt6=jsondecode(fileread(fullfile(C6.Finalization.EventDirectory,'review_event.json')));
+assert(receipt6.ReReview && strcmp(receipt6.ReReviewReason,'Reassess IC2 after cohort inspection'));
+now=readtable(log,'FileType','text','Delimiter','\t','TextType','string');
+assert(now.review_status(1)=="reviewed_manual_pending");
+failed=false;
+try, cicada_group_review_stage(r); catch,failed=true;end
+assert(failed,'A previously approved re-review was committed twice.');
+r.Action='start';r.ScanKey=keys(2);r.AllowReReview=true;r.ReReviewReason='Try pending Manual';
+failed=false;
+try, cicada_group_review_stage(r); catch,failed=true;end
+assert(failed,'Manual pending generation was overwritten by Auto re-review.');
+fprintf('PASS: intentional Auto re-review, prior audit preservation, partial Manual guard and duplicate refusal.\n');
 
 fprintf(['PASS: staged review no-write, explicit Auto acceptance, ', ...
     'approved changed labels, audit, duplicate/unflagged guards.\n']);

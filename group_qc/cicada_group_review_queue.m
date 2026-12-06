@@ -1,4 +1,4 @@
-function R = cicada_group_review_queue(cfg)
+function [R,producerFiles,groupHash] = cicada_group_review_queue(cfg,verifyContent,scanScope)
 % CICADA_GROUP_REVIEW_QUEUE  Non-destructive Group CICADA human-review queue.
 %
 % R = cicada_group_review_queue(struct( ...
@@ -17,7 +17,13 @@ function R = cicada_group_review_queue(cfg)
 %
 % Integrated development helper: real-data review/status validated; protect source identity.
 
-assert(nargin == 1 && isstruct(cfg) && isscalar(cfg), ...
+% Optional second argument false is for read-only navigation only.
+% All authoritative callers retain the verified default.
+if nargin<2, verifyContent=true; end
+% Optional scanScope limits subject-level I/O and returned rows, NOT the
+% Group/log identity checks. Default status continues to cover the cohort.
+if nargin<3, scanScope=[]; end
+assert(nargin >= 1 && isstruct(cfg) && isscalar(cfg), ...
     'Pass one scalar configuration struct.');
 assert(all(isfield(cfg,{'GroupDir','CicadaRoot'})), ...
     'GroupDir and CicadaRoot are required.');
@@ -37,7 +43,8 @@ assert(strcmp(act,'status'), ...
 
 saved = fullfile(G,'group_qc.mat');
 assert(isfile(saved), 'Group QC results missing: %s',saved);
-S = load(saved,'Group_QC');
+S = struct();
+[S.Group_QC,~,groupHash] = cicada_group_load_review_context(saved,verifyContent);
 assert(isfield(S,'Group_QC') && isfield(S.Group_QC,'final_qc_table'), ...
     'Saved Group QC lacks its final cohort-level table.');
 T = S.Group_QC.final_qc_table;
@@ -59,6 +66,9 @@ kept = local_binary(T.image_keep,'image_keep');
 assert(isequal(kept,~flagged), ...
     'Saved image_keep disagrees with saved CICADA outlier flags.');
 
+% Optional second output: scan-aligned producer paths from this same MAT read.
+% Avoid reloading the entire Group_QC struct in callers. The compact context is content-keyed.
+producerFiles=strings(height(T),1);
 if isfield(S.Group_QC,'Provenance') && ...
         isfield(S.Group_QC.Provenance,'Runs')
     P = S.Group_QC.Provenance.Runs;
@@ -70,6 +80,11 @@ if isfield(S.Group_QC,'Provenance') && ...
             "/"+string(P(i).Task);
         assert(provenanceKey==keys(i), ...
             'Provenance/Group table scan-order mismatch at row %d.',i);
+        if isfield(P,'ICSelectionFile') && ~isempty(P(i).ICSelectionFile)
+            value=string(P(i).ICSelectionFile);
+            assert(isscalar(value),'Non-scalar producer selection path.');
+            producerFiles(i)=value;
+        end
     end
 end
 
@@ -148,6 +163,18 @@ assert(all(ismember(logStatus,allowedStatuses)), ...
 reviewComplete = ismember(logStatus,completedStatuses);
 reviewUnresolved = logStatus=="reviewed_unresolved";
 
+if ~isempty(scanScope)
+    requested=string(scanScope(:));
+    assert(all(~ismissing(requested) & strlength(requested)>0) && ...
+        numel(unique(requested))==numel(requested), 'Invalid review scan scope.');
+    [found,ix]=ismember(requested,keys);
+    assert(all(found),'Requested review scan missing from frozen Group QC.');
+    T=T(ix,:); keys=keys(ix); sub=sub(ix); ses=ses(ix); task=task(ix);
+    flagged=flagged(ix); kept=kept(ix); reasons=reasons(ix);
+    logStatus=logStatus(ix); recordedSource=recordedSource(ix);
+    reviewComplete=reviewComplete(ix); reviewUnresolved=reviewUnresolved(ix);
+    producerFiles=producerFiles(ix);
+end
 n=height(T);
 taskDirs=strings(n,1);
 manualState=repmat("not_prepared",n,1);
@@ -215,6 +242,7 @@ Q.review_action_required=Q.review_needed | Q.manual_execution_pending | ...
 
 R=struct();
 R.ReadOnly=true;
+R.ScopeIsFullCohort=isempty(scanScope);
 R.GroupDir=G;
 R.CicadaRoot=root;
 R.Queue=Q;

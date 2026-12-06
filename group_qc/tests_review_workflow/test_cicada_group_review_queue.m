@@ -55,6 +55,14 @@ assert(R.Queue.outlier_reasons(1)== ...
 assert(R.Queue.outlier_reasons(2)=="low_boldfreq_highfreq_ratio", ...
     'Legacy spectral-only outlier reason was silently omitted.');
 
+% Scoped authoritative calls retain exact row evidence and do not scan
+% unrelated checker directories. Preserve requested ordering.
+[small,paths,h]=cicada_group_review_queue(cfg,true,R.Queue.scan_key([2 1]));
+assert(~small.ScopeIsFullCohort && R.ScopeIsFullCohort);
+assert(isequaln(small.Queue,R.Queue([2 1],:)) && numel(paths)==2 && strlength(string(h))==64);
+local_expect_fail(@()cicada_group_review_queue(cfg,true,"sub-999/ses-01/rest"));
+local_expect_fail(@()cicada_group_review_queue(cfg,true,repmat(R.Queue.scan_key(1),2,1)));
+
 % Validate fail-closed when classification IDs are invalid.
 M.PotentialICs=[3;3;2];
 writetable(M,fullfile(manualDir,'IC_manual_checker.csv'));

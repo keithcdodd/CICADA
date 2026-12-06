@@ -126,6 +126,24 @@ W=cicada_review_ics(taskDir,opts{:}, ...
 assert(endsWith(string(W.report),'00index.html'));
 assert(isfile(W.referenceCsv));
 
+% Staged viewer receives the external workspace; ordinary inspection does not.
+stage=fullfile(base,'external_stage'); mkdir(stage);
+local_write(fullfile(stage,'stage_manifest.json'),'{}');
+V=cicada_review_ics(taskDir,opts{:},'SelectedSource','Auto', ...
+    'GroupSelectionFile',autoNoise,'StagingSession',true, ...
+    'StageExportDirectory',stage);
+assert(V.stagingSession && strcmp(V.stageExportDirectory, ...
+    string(char(java.io.File(stage).getCanonicalPath()))));
+assert(contains(fileread(V.startupScript),'cicada_install_stage_save(image, ortho)'));
+assert(contains(fileread(V.startupScript),'CICADA_FSLeyes_export.txt'));
+assert(contains(fileread(V.startupScript),'Save staged labels and close'));
+assert(contains(fileread(V.startupScript),'available_finish_shortcut'));
+assert(contains(fileread(V.startupScript),'wx.CallAfter(frame.Close)'));
+assert(strlength(I.stageExportDirectory)==0);
+assert(~isfile(fullfile(stage,'CICADA_FSLeyes_export.txt')));
+local_remove(V.workingDirectory);
+fprintf('PASS: stage-aware native export destination and read-only inspection isolation.\n');
+
 % Synthetic fixture should not create an authoritative review log.
 assert(isempty(dir(fullfile(base,'**','*review_log*'))));
 local_remove(I.workingDirectory);

@@ -68,6 +68,11 @@ function cicada_group_qc(cicada_home, group_qc_home, task_name, output_dirname, 
 %   image preparation is reused only when reference_cache_dir is provided.
 %   Temporal-SD computation is still performed.
 %   Cohort outlier flags, metadata joins, sampling and masks are rebuilt.
+%   Interrupted checkpoint-enabled attempts can also serve as explicit
+%   preparation_cache_source. Stop the old process; use a NEW output name
+%   and leave the source at its original path. Individually verified scan
+%   records may be reused before the cohort archive exists. No in-place
+%   overwrite or reuse of unfinished cohort-level results is authorized.
 %   No implicit cache search. Group MELODIC may be reused only after
 %   separate content-verified frozen-input attestation.
 
@@ -259,6 +264,14 @@ else
         'Prepared-cache helper missing from MATLAB path.');
 end
 
+source_requires_archive=true;
+if ~isempty(preparation_cache_source) && write_qc_checkpoints
+    source_requires_archive=cicada_group_attempt_checkpoint('source',preparation_cache_source);
+    if ~source_requires_archive
+        fprintf('Explicit interrupted Group source: individually verified scan records only.\n');
+    end
+end
+
 % Reference cache is fully opt-in. A shared directory can serve several
 % iterations, without silently creating large 4D copies in Group outputs.
 if ~exist('reference_cache_dir','var') || isempty(reference_cache_dir)
@@ -327,6 +340,14 @@ end
 % set up folders for outputs:
 % Create output_dir, if it does not already exist:
 output_dir = fullfile(group_qc_home, task_name, output_dirname); % because they should ALL be the same, and specified to task
+if ~isempty(preparation_cache_source)
+    sourceCanonical=char(java.io.File(preparation_cache_source).getCanonicalPath());
+    outputCanonical=char(java.io.File(output_dir).getCanonicalPath());
+    assert(~strcmp(sourceCanonical,outputCanonical) && ...
+        ~startsWith(outputCanonical,[sourceCanonical filesep]) && ...
+        ~startsWith(sourceCanonical,[outputCanonical filesep]), ...
+        'Group cache source and new output must be separate, non-nested directories.');
+end
 % Fail closed BEFORE any existing Group folders or products are modified.
 % Reuse/replacement can be added later only with explicit safeguards.
 if isfolder(output_dir)
@@ -341,6 +362,10 @@ if isfolder(output_dir)
 else
     [made, mkdirMsg] = mkdir(output_dir);
     assert(made, 'Cannot create Group output directory: %s', mkdirMsg);
+end
+
+if write_qc_checkpoints
+    cicada_group_attempt_checkpoint('start',output_dir);
 end
 
 % Optional assessment in a normal Group run. Never change the requested
@@ -608,7 +633,9 @@ Group_QC.Provenance.Configuration = struct( ...
     'ComparisonTag', compare_tag, ...
     'SmoothingFWHMmm', smoothing_kernel, ...
     'VoxelwiseScalingEnabled', logical(voxelwise_scale_flag), ...
-    'AllowRelocatedScanQCCache',logical(allow_relocated_scan_qc_cache));
+    'AllowRelocatedScanQCCache',logical(allow_relocated_scan_qc_cache), ...
+    'PreparationCacheSource',preparation_cache_source, ...
+    'SourceRequiresArchivedCheckpoint',source_requires_archive);
 
 Group_QC.temporal_cleanup_mode = ...
     temporal_cleanup_mode;
@@ -1177,7 +1204,7 @@ for idx = 1:num_runs
         qc_cfg.Dependencies = cicada_group_scan_qc_dependencies(qc_deps_cfg);
         if ~isempty(preparation_cache_source)
             qc_cfg.GroupDir = preparation_cache_source;
-            qc_cfg.RequireArchivedCheckpoint = true;
+            qc_cfg.RequireArchivedCheckpoint = source_requires_archive;
             hit = cicada_group_scan_qc_cache_v01('lookup',qc_cfg);
             qc_cache_hit = hit.Hit;
             qc_cache_reason = hit.Reason;
@@ -1903,7 +1930,8 @@ Group_QC.Provenance.Outputs=struct( ...
     'GroupQCMAT',fullfile(output_dir,'group_qc.mat'), ...
     'GroupQCTable',fullfile(output_dir,'group_qc_table.csv'), ...
     'GroupICAInputList',fullfile(output_dir,'image_names.txt'));
-save('group_qc.mat','Group_QC');
+Group_Review_Context=cicada_group_make_review_context(Group_QC);
+save('group_qc.mat','Group_QC','Group_Review_Context');
 provenance_json_file=fullfile(output_dir,'group_qc_provenance.json');
 [fid,msg]=fopen(provenance_json_file,'w');
 assert(fid>=0,'CICADA:GroupQCProvenanceWrite', ...
@@ -1915,6 +1943,9 @@ assert(written>0 && closed==0,'CICADA:GroupQCProvenanceWrite', ...
 % Always attempt Methods and static review-QC exports from saved results;
 % optional human review, Manual CICADA, and graphical display are NOT needed.
 cicada_group_methods_export_v01(struct('GroupDir',output_dir));
+if write_qc_checkpoints
+    cicada_group_attempt_checkpoint('complete',output_dir);
+end
 if ~run_group_ica
     fprintf('Group QC-only complete; Group MELODIC was not run.\n');
     return;

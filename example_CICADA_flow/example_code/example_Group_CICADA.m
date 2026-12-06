@@ -40,6 +40,17 @@ run_group_ica = false; % true will also run Group ICA after Group QC if desired
 temporal_cleanup_mode = 'matched'; % default -- corrects for the sequential application of temporal processing
 bids_root = ''; % optional; supply matching dataset BIDS root when appropriate
 redo_melodic = 0;
+% Optional interruption recovery / iterative QC: enable scan checkpoints.
+write_qc_checkpoints = true;
+preparation_cache_source = ''; % first attempt; on restart use original full Group path
+reference_cache_dir = ''; % optional persistent reference BOLD cache (uses extra disk)
+% To restart an interrupted checkpoint-enabled attempt: stop its MATLAB
+% process, set preparation_cache_source to that attempt's full Group path,
+% choose a NEW output_dirname, and keep the source folder at its original
+% location. Keep the same recipe and roster for a true resume. Reuse is
+% content verified per scan; all cohort-level QC is rebuilt. The source
+% folder is not renamed/deleted, because copied recipes reference it.
+% Completed outputs remain protected; Group ICA can be called separately.
 sub_ids = {'132', '135', '140'}; % whatever subject IDs you use
 ses_id = {'01'}; % session id you are comparing across
 exclude = {''}; % list of sub_ids you want to fully exclude, for example had clear scanning issues or some other reason why it should be excluded from consideration
@@ -103,7 +114,7 @@ end
 
 
 % Actually run Group CICADA!
-cicada_group_qc(cicada_dir, group_qc_home, task_name, output_dirname, file_tag, voxelwise_scale_flag, smoothing_kernel, fpass, detrended_degree, redo_melodic, sub_ids, ses_ids, excludes, adjusteds, compare_tag, task_event_files, subject_level_data_table, temporal_cleanup_mode, bids_root, run_group_ica)
+cicada_group_qc(cicada_dir, group_qc_home, task_name, output_dirname, file_tag, voxelwise_scale_flag, smoothing_kernel, fpass, detrended_degree, redo_melodic, sub_ids, ses_ids, excludes, adjusteds, compare_tag, task_event_files, subject_level_data_table, temporal_cleanup_mode, bids_root, run_group_ica, write_qc_checkpoints, preparation_cache_source, reference_cache_dir)
 
 % NEXT: Inspect the generated group_qc_table.csv and saved QC figures.
 % To open the OPTIONAL 8-metric IC-review dashboard on a desktop MATLAB:

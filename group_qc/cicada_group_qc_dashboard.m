@@ -11,7 +11,10 @@ function O = cicada_group_qc_dashboard(cfg)
 %              descriptive metrics; not exclusion thresholds).
 %   Metrics    custom list of numeric QC table columns (overrides MetricSet)
 %   OpenInspectionReport / OpenInspectionReferenceCSV: opt-in extra windows
+%   OpenStagedCSV: opt-in automatic opening of the editable stage CSV
 %   Visible    'on' (default) or 'off' for unattended tests
+%   AutoAdvanceReview false (default); session opt-in to open the next stage
+%                     only after explicit approval. No automatic sign-off.
 %   CicadaRoot existing subject-level CICADA root, enables an explicit
 %              'Open selected ICs' button (never launches automatically)
 %
@@ -35,7 +38,8 @@ assert(nargin == 1 && isstruct(cfg) && isscalar(cfg) && ...
 G = char(string(cfg.GroupDir));
 matFile = fullfile(G,'group_qc.mat');
 assert(isfile(matFile),'Group QC result missing: %s',matFile);
-S = load(matFile,'Group_QC');
+S = struct();
+[S.Group_QC,~,dashboardGroupHash] = cicada_group_load_review_context(matFile,false);
 assert(isfield(S,'Group_QC') && isfield(S.Group_QC,'final_qc_table') && ...
     istable(S.Group_QC.final_qc_table), ...
     'Group QC result has no final_qc_table.');
@@ -238,6 +242,12 @@ if isfield(cfg,'ReviewerID') && ~isempty(cfg.ReviewerID)
         'ReviewerID must be a nonmissing scalar.');
 end
 lastReviewStatus = ""; % transient dashboard confirmation
+autoAdvance=false;
+if isfield(cfg,'AutoAdvanceReview')
+    assert(islogical(cfg.AutoAdvanceReview) && isscalar(cfg.AutoAdvanceReview), ...
+        'AutoAdvanceReview must be a scalar logical.');
+    autoAdvance=cfg.AutoAdvanceReview;
+end
 hoveredIndex = NaN;
 hoverMetric = NaN;
 axesByMetric = gobjects(numMetrics,1);
@@ -276,7 +286,21 @@ editButton = uicontrol(fig,'Style','pushbutton', ...
     'Units','normalized','Position',[0.77 0.107 0.19 0.058], ...
     'String','Start editable review...', ...
     'TooltipString','Start a staged review, or preview/approve an active stage. No implicit save.', ...
-    'Enable','off','Callback',@open_editable_review);
+    'Enable','off','Interruptible','off','BusyAction','cancel', ...
+    'Callback',@open_editable_review);
+
+pendingButton=uicontrol(fig,'Style','pushbutton','Units','normalized', ...
+    'Position',[0.04 0.168 0.22 0.033],'String','Start pending flagged review', ...
+    'Tag','CICADA_StartPendingReview','Enable','off', ...
+    'Interruptible','off','BusyAction','cancel','Callback',@start_pending_review);
+autoAdvanceBox=uicontrol(fig,'Style','checkbox','Units','normalized', ...
+    'Position',[0.28 0.168 0.32 0.033],'String','Auto-open next review after approval', ...
+    'Tag','CICADA_AutoAdvanceReview','BackgroundColor','white', ...
+    'Value',double(autoAdvance),'Enable','off', ...
+    'Callback',@toggle_auto_advance);
+if ~isempty(root) && ~isempty(reviewLog)
+    set(pendingButton,'Enable','on');set(autoAdvanceBox,'Enable','on');
+end
 
 % Horizontal jitter is display-only. X never represents an acquisition metric.
 jitter = 1 + 0.145*sin((1:n)'*2.4);
@@ -642,7 +666,7 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
                 canInspect='on';
                 % Unflagged reviews require explicit opt-in AND a rationale at start.
                 if (flagged(selectedIndex) || allowDiscretionaryReview) && ...
-                        ~completedHere(selectedIndex) && ~isempty(reviewLog) && ...
+                        ~isempty(reviewLog) && ...
                         exist('cicada_group_review_stage','file')==2
                     canEdit='on';
                 end
@@ -657,6 +681,11 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
             set(editButton,'String','Start editable review...');
         end
         set(editButton,'Enable',canEdit);
+        if ~isempty(root) && ~isempty(reviewLog) && isempty(activeStage)
+            set(pendingButton,'Enable','on');
+        else
+            set(pendingButton,'Enable','off');
+        end
         enabled='off'; if ~isempty(shortlistOrder),enabled='on';end
         set(nextButton,'Enable',enabled);
         set(clearButton,'Enable',enabled);
@@ -695,7 +724,33 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
             char(scanKeys(selectedIndex)),source);
     end
 
-    function open_editable_review(~,~)
+    function toggle_auto_advance(src,~)
+        autoAdvance=logical(get(src,'Value'));
+    end
+
+    function start_pending_review(~,~)
+        if ~isempty(activeStage),return;end
+        try
+            pending=cicada_group_review_queue(struct('GroupDir',G, ...
+                'CicadaRoot',root,'ReviewLogFile',reviewLog),false);
+            [found,idx]=ismember(pending.Pending.scan_key,scanKeys);
+            idx=idx(found);
+            idx=idx(~completedHere(idx));
+            if ~isempty(shortlistOrder)
+                idx=shortlistOrder(ismember(shortlistOrder,idx));
+            end
+            if isempty(idx)
+                lastReviewStatus="No pending flagged review in the selected scope.";
+                update_status();return
+            end
+            select_scan_by_key(scanKeys(idx(1)));
+            open_editable_review([],[]);
+        catch ME
+            errordlg(ME.message,'CICADA review not started');
+        end
+    end
+
+    function open_editable_review(src,~)
         if ~isempty(activeStage)
             finish_staged_review();
             return
@@ -714,8 +769,33 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
         stageCfg=struct('Action','start','GroupDir',G, ...
             'CicadaRoot',root,'ReviewLogFile',reviewLog, ...
             'ReviewWorkspaceRoot',workspace,'ScanKey',key, ...
-            'OpenInspectionReport',openInspectionReport);
-        if ~flagged(selectedIndex)
+            'OpenInspectionReport',openInspectionReport, ...
+            'ExpectedGroupSHA256',dashboardGroupHash);
+        if isfield(cfg,'OpenStagedCSV')
+            stageCfg.OpenStagedCSV=cfg.OpenStagedCSV;
+        end
+        % Only a deliberate button click may authorize a previously accepted
+        % Auto decision. Never re-review automatically during advancement.
+        try
+            current=cicada_group_review_queue(struct('GroupDir',G, ...
+                'CicadaRoot',root,'ReviewLogFile',reviewLog),false,key);
+            Q=current.Queue;
+            if Q.review_complete || Q.review_unresolved
+                if isempty(src),return;end
+                cicada_group_check_auto_rereview(Q);
+                entry=inputdlg({'Why revisit the previous Auto acceptance? (Required)'}, ...
+                    sprintf('Intentional re-review: %s',char(key)),[3 75],{''});
+                if isempty(entry),return;end
+                stageCfg.AllowReReview=true;
+                stageCfg.ReReviewReason=strtrim(entry{1});
+            end
+        catch ME
+            errordlg(ME.message,'CICADA review not started');return
+        end
+        if ~flagged(selectedIndex) && isfield(stageCfg,'AllowReReview')
+            stageCfg.AllowDiscretionaryReview=true;
+            stageCfg.DiscretionaryReason=stageCfg.ReReviewReason;
+        elseif ~flagged(selectedIndex)
             % Do not turn ordinary inspection into a discretionary review.
             % One explicit rationale is required for every unflagged scan.
             entry=inputdlg({['Why review this UNFLAGGED acquisition? ', ...
@@ -750,18 +830,27 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
     function finish_staged_review()
         if isempty(activeStage),return;end
         stagedKey=char(activeStage.ScanKey);
-        % Use the staged CSV unless this exact session contains a saved
-        % FSLeyes export. Stage helper validates both and rejects conflicts.
-        % No label is ever approved simply because a file was saved.
+        % Native export names vary; discover only files in this fresh stage.
+        % Stage helper validates the chosen file and rejects conflicts.
         previewCfg=struct('Action','preview','GroupDir',G, ...
             'CicadaRoot',root,'ReviewLogFile',reviewLog, ...
             'ScanKey',stagedKey, ...
             'StageDirectory',char(activeStage.StageDirectory));
-        suggested=char(activeStage.FSLeyesExportSuggestion);
-        if isfile(suggested)
-            previewCfg.FSLeyesExport=suggested;
-        end
         try
+            candidates=cicada_group_review_exports(previewCfg.StageDirectory);
+            if numel(candidates)>1
+                [~,names,extensions]=cellfun(@fileparts,cellstr(candidates), ...
+                    'UniformOutput',false);
+                displayNames=strcat(names,extensions);
+                [idx,ok]=listdlg('ListString',displayNames, ...
+                    'SelectionMode','single','PromptString', ...
+                    'Choose the exact saved FSLeyes labels to approve:', ...
+                    'ListSize',[420 160]);
+                if ~ok,return;end
+                previewCfg.FSLeyesExport=char(candidates(idx));
+            elseif numel(candidates)==1
+                previewCfg.FSLeyesExport=char(candidates(1));
+            end
             preview=cicada_group_review_stage(previewCfg);
         catch ME
             errordlg(sprintf('Cannot preview staged classifications:\n%s',ME.message), ...
@@ -770,6 +859,14 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
         end
         if ~isfield(preview,'ChangedCount'),return;end
         source=char(preview.ProposedSource); % actual source chosen by guarded helper
+        if strcmp(source,'FSLeyes')
+            % Pin the selected path even if discovery was automatic.
+            previewCfg.FSLeyesExport=char(preview.ReviewInputFile);
+            [~,nm,ext]=fileparts(preview.ReviewInputFile);
+            source=sprintf('FSLeyes (%s%s)',char(nm),char(ext));
+        else
+            source='CSV (no FSLeyes export selected; check that you saved labels)';
+        end
         nChanged=preview.ChangedCount;
         if nChanged>0
             % Display the exact IC directions before an explicit commit.
@@ -791,12 +888,15 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
             disposition=['Existing Auto labels will be explicitly accepted. ', ...
                 'No Manual checker or Manual cleaning will be created.'];
         end
-        % One reviewer/notes dialog, followed by ONE explicit approval.
         % The reviewer ID is remembered only in this dashboard session.
-        entries=inputdlg({'Reviewer identifier (required, remembered this session):', ...
+        % First review prompts for ID; later reviews can approve directly.
+        entries={char(lastReviewer),''};
+        if strlength(lastReviewer)==0
+            entries=inputdlg({'Reviewer identifier (required, remembered this session):', ...
             'Review rationale / notes (optional):'}, ...
             sprintf('Finish review: %s',stagedKey),[1 70;3 70], ...
             {char(lastReviewer),''});
+        end
         if isempty(entries),return;end
         reviewer=strtrim(entries{1});
         if isempty(reviewer)
@@ -810,13 +910,30 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
                 'Reason: %s\n\n%s'], ...
                 char(activeStage.DiscretionaryReason),disposition);
         end
-        prompt=sprintf(['Scan: %s\nSource: %s\nReviewer: %s\n\n%s\n\n%s\n\n', ...
-            'Approve & next writes an audited human review decision.\n', ...
-            'Closing FSLeyes or saving a CSV never does.'], ...
-            stagedKey,source,reviewer,disposition,details);
-        decision=questdlg(prompt,'Review exact proposed classifications', ...
-            'Approve & next','Cancel','Cancel');
-        if ~strcmp(decision,'Approve & next'),return;end
+        if isfield(activeStage,'ReReview') && activeStage.ReReview
+            disposition=sprintf(['RE-REVIEW OF PREVIOUS AUTO ACCEPTANCE\n', ...
+                'Reason: %s\nEarlier decision is retained in the audit history.\n\n%s'], ...
+                char(activeStage.ReReviewReason),disposition);
+        end
+        while true
+            prompt=sprintf(['Scan: %s\nSource: %s\nReviewer: %s\n\n%s\n\n%s\nNotes: %s\n\n', ...
+                'Approve & next writes an audited human review decision.\n', ...
+                'Closing FSLeyes or saving a CSV never does.'], ...
+                stagedKey,source,reviewer,disposition,details,entries{2});
+            decision=questdlg(prompt,'Review proposed classifications', ...
+                'Approve & next','Edit notes / ID','Cancel','Cancel');
+            if strcmp(decision,'Edit notes / ID')
+                edited=inputdlg({'Reviewer identifier (required):','Optional notes:'}, ...
+                    'Edit review evidence',[1 70;3 70],{reviewer,entries{2}});
+                if isempty(edited),continue;end
+                if isempty(strtrim(edited{1})),continue;end
+                entries=edited;reviewer=strtrim(entries{1});
+            elseif strcmp(decision,'Approve & next')
+                break
+            else
+                return
+            end
+        end
         commitCfg=previewCfg;
         commitCfg.Action='commit';
         commitCfg.ReviewerID=reviewer;
@@ -839,6 +956,7 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
         lastReviewer=string(reviewer);
         lastReviewStatus=sprintf('APPROVED: %s (%d label changes)',stagedKey,nChanged);
         activeStage=[];
+        hadShortlist=~isempty(shortlistOrder);
         % Only advance the temporary shortlist after a verified commit.
         % Group QC flags / selected images are NOT changed by approval.
         [present,idx]=ismember(string(stagedKey),scanKeys);
@@ -855,11 +973,11 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
             end
         end
         % Without a shortlist, focus the next pending flagged acquisition.
-        % Never auto-open its viewer or editor.
+        % Auto-open only when the explicit session control is enabled.
         if isempty(shortlistOrder)
             try
                 pending=cicada_group_review_queue(struct('GroupDir',G, ...
-                    'CicadaRoot',root,'ReviewLogFile',reviewLog));
+                    'CicadaRoot',root,'ReviewLogFile',reviewLog),false);
                 nextKey=string(pending.Pending.scan_key);
                 [tf,nextIdx]=ismember(nextKey,scanKeys);
                 candidate=find(tf,1);
@@ -876,6 +994,14 @@ O = struct('Figure',fig,'GroupDir',string(G), ...
         end
         update_shortlist();
         % Confirmation is shown in dashboard status; no extra popup.
+        % Do not expand a finished shortlist into the full flagged queue.
+        % Starting the next stage is NOT approval; every new stage still
+        % goes through the existing source and discretionary-review guards.
+        if autoAdvance && (~hadShortlist || ~isempty(shortlistOrder)) && ...
+                ~isnan(selectedIndex) && strcmp(get(editButton,'Enable'),'on')
+            % Avoid invoking FINISH recursively; activeStage is empty here.
+            open_editable_review([],[]);
+        end
     end
 
 end

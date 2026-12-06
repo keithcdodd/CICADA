@@ -24,6 +24,9 @@ function O = cicada_group_review_workflow(cfg)
 %   manual_preflight         : check a pending changed scan; no processing
 %   manual_run               : process cfg.ScanKey, ConfirmRun=true
 %   manual_verify_existing   : recover prior run, ConfirmVerifyExisting=true
+%   manual_batch_preflight   : verify all pending Manual decisions, no writes
+%   manual_batch_run         : sequential execution, ConfirmRun=true; resumable
+%                              via recorded statuses; stops on first failure
 %   refresh_preview          : detect changed scan sources; no processing
 %   refresh                  : incremental QC, ConfirmRefresh=true
 %   qc_dashboard             : optional scalar-QC visualization; no processing
@@ -54,6 +57,7 @@ names={'status','review_next','review','stage_preview','stage_commit', ...
     'defer_preview','defer','reconsider_preview','reconsider', ...
     'finalize_preview','finalize', ...
     'manual_preflight','manual_run','manual_verify_existing', ...
+    'manual_batch_preflight','manual_batch_run', ...
     'refresh_preview','refresh','qc_dashboard','methods_preview'};
 assert(ismember(action,names),'Unknown Group review action: %s',action);
 
@@ -103,11 +107,18 @@ switch action
         if isfield(cfg,'OpenInspectionReport')
             s.OpenInspectionReport=cfg.OpenInspectionReport;
         end
+        if isfield(cfg,'OpenStagedCSV')
+            s.OpenStagedCSV=cfg.OpenStagedCSV;
+        end
         if isfield(cfg,'AllowDiscretionaryReview')
             s.AllowDiscretionaryReview=cfg.AllowDiscretionaryReview;
         end
         if isfield(cfg,'DiscretionaryReason')
             s.DiscretionaryReason=cfg.DiscretionaryReason;
+        end
+        if strcmp(action,'review') && isfield(cfg,'AllowReReview')
+            s.AllowReReview=cfg.AllowReReview;
+            if isfield(cfg,'ReReviewReason'),s.ReReviewReason=cfg.ReReviewReason;end
         end
         O.Result=cicada_group_review_stage(s);
 
@@ -188,6 +199,10 @@ switch action
         end
         O.Result=cicada_group_manual_execute(m);
 
+    case {'manual_batch_preflight','manual_batch_run'}
+        local_need_log(cfg);
+        O.Result=cicada_group_manual_batch(cfg);
+
     case 'methods_preview'
         % Report only what the SAVED Group QC and reviewer log establish.
         % This does not attest audit receipts or materialized images.
@@ -208,8 +223,8 @@ switch action
         d=struct('GroupDir',cfg.GroupDir,'CicadaRoot',cfg.CicadaRoot);
         for field={'MetricSet','Metrics','Visible', ...
                 'ReviewLogFile','ReviewWorkspaceRoot', ...
-                'OpenInspectionReport','OpenInspectionReferenceCSV', ...
-                'AllowDiscretionaryReview','LaunchReviewViewer','ReviewerID'}
+                'OpenInspectionReport','OpenInspectionReferenceCSV','OpenStagedCSV', ...
+                'AllowDiscretionaryReview','LaunchReviewViewer','ReviewerID','AutoAdvanceReview'}
             name=field{1};
             if isfield(cfg,name)
                 d.(name)=cfg.(name);

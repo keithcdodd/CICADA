@@ -402,7 +402,8 @@ Group_QC.Provenance.Outputs = struct( ...
     'GroupQCTable', fullfile(output_dir, 'group_qc_table.csv'), ...
     'GroupICAInputList', fullfile(output_dir, 'image_names.txt'));
 % Retain the same full Group QC output schema as the prior combined driver.
-save('group_qc.mat', 'Group_QC', 'T_results');
+Group_Review_Context=cicada_group_make_review_context(Group_QC);
+save('group_qc.mat', 'Group_QC', 'T_results', 'Group_Review_Context');
 provenance_json_text=jsonencode(Group_QC.Provenance);
 provenance_json_file=fullfile(output_dir,'group_qc_provenance.json');
 [fid,msg]=fopen(provenance_json_file,'w');

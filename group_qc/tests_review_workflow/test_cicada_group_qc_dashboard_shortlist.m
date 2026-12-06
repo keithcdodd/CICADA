@@ -27,6 +27,11 @@ cfg=struct('GroupDir',G,'CicadaRoot',root,'Visible','off');
 O=cicada_group_qc_dashboard(cfg);
 figCleaner=onCleanup(@()local_close(O.Figure)); %#ok<NASGU>
 assert(isempty(O.GetShortlist()) && O.GetSelectedScan()=="");
+advance=findall(O.Figure,'Tag','CICADA_AutoAdvanceReview');
+start=findall(O.Figure,'Tag','CICADA_StartPendingReview');
+assert(isscalar(advance) && advance.Value==0 && strcmp(advance.Enable,'off'));
+assert(isscalar(start) && strcmp(start.Enable,'off'), ...
+    'Editable batch controls require an explicit review log.');
 assert(isa(O.ToggleShortlist,'function_handle') && ...
        isa(O.NextShortlisted,'function_handle') && ...
        isa(O.ClearShortlist,'function_handle'));

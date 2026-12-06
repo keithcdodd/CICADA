@@ -28,8 +28,11 @@ function O = cicada_group_review_stage(cfg)
 % Default: flagged, pending, Auto-selected scans only. A researcher may
 % explicitly authorize an unflagged scan at START with a review rationale.
 % That decision is frozen in the stage manifest and the final review event.
-% Existing canonical Manual drafts are never overwritten.
+% Explicit AllowReReview=true and ReReviewReason at START can revisit a
+% recorded Auto acceptance. Existing Manual drafts/results are not overwritten.
 % Optional OpenInspectionReport=false (default) avoids extra HTML windows.
+% Optional OpenStagedCSV=true opens the editable CSV when launching the viewer.
+% Default false: the CSV is still created and its path is returned/printed.
 
 assert(nargin==1 && isstruct(cfg) && isscalar(cfg), ...
     'Pass a scalar configuration struct.');
@@ -41,6 +44,12 @@ if isfield(cfg,'Action') && ~isempty(cfg.Action)
 end
 assert(ismember(act,{'start','preview','commit'}), ...
     'Action must be start, preview, or commit.');
+openStagedCSV=false;
+if isfield(cfg,'OpenStagedCSV') && ~isempty(cfg.OpenStagedCSV)
+    assert(islogical(cfg.OpenStagedCSV) && isscalar(cfg.OpenStagedCSV), ...
+        'OpenStagedCSV must be a scalar logical.');
+    openStagedCSV=cfg.OpenStagedCSV;
+end
 key=string(cfg.ScanKey);
 assert(isscalar(key) && ~ismissing(key) && ...
     ~isempty(regexp(char(key),'^sub-[A-Za-z0-9]+/ses-[A-Za-z0-9]+/[A-Za-z0-9_-]+$','once')), ...
@@ -49,14 +58,33 @@ root=char(string(cfg.CicadaRoot));
 G=char(string(cfg.GroupDir));
 log=char(string(cfg.ReviewLogFile));
 assert(isfile(log),'Existing authoritative review log is required.');
-R=cicada_group_review_queue(struct('GroupDir',G,'CicadaRoot',root, ...
-    'ReviewLogFile',log));
+[R,producerFiles,groupHash]=cicada_group_review_queue(struct('GroupDir',G,'CicadaRoot',root, ...
+    'ReviewLogFile',log),true,key);
+if strcmp(act,'start') && isfield(cfg,'ExpectedGroupSHA256')
+    assert(strcmp(groupHash,char(string(cfg.ExpectedGroupSHA256))), ...
+        'Group QC changed since dashboard opened; reopen dashboard.');
+end
 hit=find(R.Queue.scan_key==key);
 assert(numel(hit)==1,'Scan key missing/ambiguous in frozen Group QC.');
 Q=R.Queue(hit,:);
-assert(~Q.review_complete && ~Q.review_unresolved, ...
-    ['Scan already has a recorded/deferred decision: refusing duplicate ', ...
-     'or unresolvable staging. Reconcile the recorded decision first.']);
+reReview=Q.review_status=="reviewed_auto_accepted" || Q.review_status=="auto_accepted";
+reReviewReason='';
+if reReview
+    cicada_group_check_auto_rereview(Q);
+    if strcmp(act,'start')
+        assert(isfield(cfg,'AllowReReview') && isequal(cfg.AllowReReview,true) && ...
+            isfield(cfg,'ReReviewReason'), ...
+            'Prior Auto acceptance: explicit AllowReReview and ReReviewReason required.');
+        reReviewReason=cicada_group_check_auto_rereview(Q,cfg.ReReviewReason);
+    end
+else
+    assert(~Q.review_complete && ~Q.review_unresolved, ...
+        'Scan already has a recorded/deferred decision; reconcile before staging.');
+    if strcmp(act,'start')
+        assert(~isfield(cfg,'AllowReReview') || ~isequal(cfg.AllowReReview,true), ...
+            'Re-review requires an existing accepted Auto decision.');
+    end
+end
 discretionary=~logical(Q.cicada_outlier);
 discretionaryReason='';
 if discretionary && strcmp(act,'start')
@@ -77,16 +105,9 @@ auto=fullfile(taskDir,'ic_auto_selection','IC_auto_checker.csv');
 manual=fullfile(taskDir,'ic_auto_selection','IC_manual_checker.csv');
 assert(isfile(auto) && ~isfile(manual),'Auto checker missing or Manual draft exists.');
 assert(isfile(fullfile(G,'group_qc.mat')),'Group QC file missing.');
-S=load(fullfile(G,'group_qc.mat'),'Group_QC');
-assert(isfield(S.Group_QC,'Provenance') && ...
-    isfield(S.Group_QC.Provenance,'Runs') && ...
-    numel(S.Group_QC.Provenance.Runs)==height(R.Queue), ...
-    'No scan-matched Group selection provenance.');
-prov=S.Group_QC.Provenance.Runs(hit);
-assert(isfield(prov,'ICSelectionFile') && ...
-    strlength(string(prov.ICSelectionFile))>0, ...
-    'Missing producer IC-selection provenance.');
-noiseFile=char(string(prov.ICSelectionFile));
+assert(~ismissing(producerFiles(hit)) && strlength(producerFiles(hit))>0, ...
+    'Missing scan-matched producer IC-selection provenance.');
+noiseFile=char(producerFiles(hit));
 [~,name,ext]=fileparts(noiseFile);
 assert(strcmp([name ext],'auto_noise_dist_ICs.csv') && isfile(noiseFile), ...
     'Staged reviewer currently requires a verified Group-selected Auto source.');
@@ -99,7 +120,8 @@ assert(isequal(sort(ids(labels==0)),noise(:)), ...
 O=struct('Action',string(act),'ScanKey',key,'StageDirectory',"", ...
     'StagedCSV',"",'Proposed',table(),'Committed',false, ...
     'DiscretionaryReview',discretionary, ...
-    'DiscretionaryReason',string(discretionaryReason));
+    'DiscretionaryReason',string(discretionaryReason), ...
+    'ReReview',reReview,'ReReviewReason',string(reReviewReason));
 if strcmp(act,'start')
     assert(isfield(cfg,'ReviewWorkspaceRoot') && ...
         ~isempty(cfg.ReviewWorkspaceRoot), ...
@@ -127,16 +149,21 @@ if strcmp(act,'start')
         'StageDirectory',folder, ...
         'ReviewLogFile',log,'AutoFile',auto, ...
         'AutoSHA256',local_sha(auto), ...
-        'GroupSHA256',local_sha(fullfile(G,'group_qc.mat')), ...
+        'GroupSHA256',groupHash, ...
         'LogSHA256',local_sha(log), ...
         'ProducerNoiseSHA256',local_sha(noiseFile), ...
         'ProducerNoiseFile',noiseFile, ...
         'OriginalStageSHA256',local_sha(staged), ...
         'DiscretionaryReview',discretionary, ...
         'DiscretionaryReason',discretionaryReason, ...
+        'ReReview',reReview,'ReReviewReason',reReviewReason, ...
+        'PriorReviewStatus',char(Q.review_status), ...
         'CreatedLocal',datestr(now,'yyyy-mm-ddTHH:MM:SS.FFF'));
     local_json(fullfile(folder,'stage_manifest.json'),manifest);
     local_instructions(fullfile(folder,'README_review_instructions.txt'));
+    % A newly created per-review directory must not have pre-existing exports.
+    assert(isempty(cicada_group_review_exports(folder)), ...
+        'Unexpected export in a newly created review stage.');
     O.StageDirectory=string(folder);
     O.StagedCSV=string(staged);
     O.FSLeyesExportSuggestion=string(fullfile(folder, ...
@@ -158,10 +185,12 @@ if strcmp(act,'start')
         O.Viewer=cicada_review_ics(taskDir,'InspectionOnly',true, ...
             'SelectedSource','Auto','GroupSelectionFile',noiseFile, ...
             'OpenCSV',false,'OpenReferenceCSV',false, ...
-            'StagingSession',true, ...
+            'StagingSession',true,'StageExportDirectory',folder, ...
             'OpenReport',openInspectionReport,'Layout','auto');
-        % Separate editable stage, not the source Manual checker.
-        local_open(staged);
+        % CSV fallback remains available; avoid duplicate Excel workbook windows.
+        if openStagedCSV
+            local_open(staged);
+        end
     end
     fprintf('STAGED reviewer: %s\n',folder);
     fprintf('Edit temporary CSV: %s\n',staged);
@@ -186,6 +215,18 @@ assert(strcmp(string(m.Schema),'CICADA_Group_Review_Stage_v01') && ...
     'Stage metadata does not match requested scan/source.');
 assert(~local_within(folder,root) && ~local_within(folder,G), ...
     'Stage location must remain outside CICADA/Group outputs.');
+% Re-review authorization is bound to this stage and the exact prior log.
+if reReview
+    assert(isfield(m,'ReReview') && isequal(m.ReReview,true) && ...
+        isfield(m,'ReReviewReason') && isfield(m,'PriorReviewStatus') && ...
+        strcmp(string(m.PriorReviewStatus),Q.review_status), ...
+        'Stage does not authorize re-review of the current decision.');
+    reReviewReason=cicada_group_check_auto_rereview(Q,m.ReReviewReason);
+else
+    assert(~isfield(m,'ReReview') || isequal(m.ReReview,false), ...
+        'Recorded review status changed since staging.');
+end
+O.ReReviewReason=string(reReviewReason);
 % An unflagged review can only finish from an explicitly authorized START.
 if discretionary
     assert(isfield(m,'DiscretionaryReview') && ...
@@ -201,7 +242,7 @@ else
 end
 O.DiscretionaryReason=string(discretionaryReason);
 assert(strcmp(local_sha(auto),char(m.AutoSHA256)) && ...
-    strcmp(local_sha(fullfile(G,'group_qc.mat')),char(m.GroupSHA256)) && ...
+    strcmp(groupHash,char(m.GroupSHA256)) && ...
     strcmp(local_sha(log),char(m.LogSHA256)) && ...
     strcmp(local_sha(noiseFile),char(m.ProducerNoiseSHA256)) && ...
     strcmp(string(m.ProducerNoiseFile),string(noiseFile)), ...
@@ -211,7 +252,10 @@ assert(strcmp(local_sha(fullfile(folder,'CICADA_AUTO_REFERENCE.csv')), ...
 
 staged=fullfile(folder,'CICADA_STAGED_IC_checker.csv');
 assert(isfile(staged),'Staged CSV missing.');
+csvHash=local_sha(staged);
 E=readtable(staged,'TextType','string');
+assert(strcmp(csvHash,local_sha(staged)), ...
+    'Staged CSV changed during parsing; preview again.');
 [eids,elabels]=local_checker(E,staged);
 assert(isequal(A.Properties.VariableNames,E.Properties.VariableNames), ...
     'Staged CSV column schema was altered.');
@@ -224,19 +268,38 @@ assert(isequaln(cleanA,cleanE), ...
 csvLabels=elabels(ix);
 useLabels=csvLabels;
 choice='CSV';
+inputPath=staged;
+% Discover native exports in this unique stage, including extensionless
+% Untitled. Never infer approval from file existence. Multiple candidates
+% require an explicit selection; invalid files never fall back to CSV.
+candidates=cicada_group_review_exports(folder);
+selected="";
 if isfield(cfg,'FSLeyesExport') && ~isempty(cfg.FSLeyesExport)
-    path=char(string(cfg.FSLeyesExport));
-    assert(isfile(path),'FSLeyes export not found.');
-    fsLabels=local_read_export(path,numel(ids));
+    selected=string(cfg.FSLeyesExport);
+    assert(isscalar(selected) && ~ismissing(selected), ...
+        'FSLeyesExport must identify one file.');
+    assert(any(candidates==selected), ...
+        'FSLeyes export must be a candidate in this exact stage directory.');
+elseif numel(candidates)==1
+    selected=candidates(1);
+elseif numel(candidates)>1
+    error('CICADA:Review:MultipleExports', ...
+        'Multiple staged export candidates; explicitly select FSLeyesExport.');
+end
+if strlength(selected)>0
+    inputPath=char(selected);
+    inputHash=local_sha(inputPath);
+    fsLabels=local_read_export(inputPath,numel(ids));
     fsRank=fsLabels(ids);
     csvChanged=any(csvLabels~=labels);
-    fsChanged=any(fsRank~=labels);
-    assert(~(csvChanged && fsChanged && any(csvLabels~=fsRank)), ...
-        'CSV and FSLeyes contain conflicting changes. Resolve explicitly.');
-    if fsChanged
-        useLabels=fsRank;
-        choice='FSLeyes';
-    end
+    assert(~(csvChanged && any(csvLabels~=fsRank)), ...
+        'Edited CSV and selected FSLeyes export disagree. Resolve explicitly.');
+    assert(strcmp(inputHash,local_sha(inputPath)), ...
+        'FSLeyes export changed during parsing; preview again.');
+    useLabels=fsRank;
+    choice='FSLeyes'; % including an intentional unchanged-label review
+else
+    inputHash=csvHash;
 end
 proposed=A;
 proposed.SignalLabel=useLabels;
@@ -248,7 +311,9 @@ O.StagedCSV=string(staged);
 O.Proposed=C;
 O.ChangedCount=height(C);
 O.ProposedSource=string(choice);
-O.ProposalFingerprint=local_proposal_fingerprint(ids,useLabels,choice);
+O.ReviewInputFile=string(inputPath);
+O.ReviewInputSHA256=string(inputHash);
+O.ProposalFingerprint=local_proposal_fingerprint(ids,useLabels,choice,inputPath,inputHash);
 if strcmp(act,'preview')
     fprintf('PREVIEW: %s; %d proposed changes from %s. Nothing committed.\n', ...
         char(key),height(C),choice);
@@ -288,14 +353,14 @@ final=struct('GroupDir',G,'CicadaRoot',root,'ReviewLogFile',log, ...
 % Preserve the EXACT input used to choose the approved labels. The
 % proposed checker alone cannot tell whether edits originated in FSLeyes
 % or the staged CSV. The finalizer snapshots this source in the audit event.
-if strcmp(choice,'FSLeyes')
-    inputPath=char(string(cfg.FSLeyesExport));
-else
-    inputPath=staged;
+if reReview
+    final.AllowReReview=true;
+    final.ReReviewReason=reReviewReason;
+    final.ExpectedPriorReviewStatus=char(m.PriorReviewStatus);
 end
 final.ReviewInputSource=choice;
 final.ReviewInputFile=inputPath;
-final.ExpectedReviewInputSHA256=local_sha(inputPath);
+final.ExpectedReviewInputSHA256=inputHash;
 if isfield(cfg,'ReviewNotes'), final.ReviewNotes=cfg.ReviewNotes; end
 O.Finalization=cicada_group_review_finalize(final);
 O.Committed=O.Finalization.Committed;
@@ -310,10 +375,11 @@ assert(ischar(reason) && ~isempty(strtrim(reason)) && ...
     'Unflagged discretionary review requires a concise, single-line rationale.');
 end
 
-function h=local_proposal_fingerprint(ids,labels,source)
+function h=local_proposal_fingerprint(ids,labels,source,inputPath,inputHash)
 % Stable across display order; binds both approved IC labels AND source.
 rows=sortrows([double(ids(:)),double(labels(:))],1);
-payload=[char(string(source)),'|',sprintf('%d:%d;',rows.')];
+payload=[char(string(source)),'|',inputPath,'|',inputHash,'|', ...
+    sprintf('%d:%d;',rows.')];
 d=java.security.MessageDigest.getInstance('SHA-256');
 d.update(uint8(payload));
 h=lower(reshape(dec2hex(typecast(d.digest(),'uint8'),2)',1,[]));
@@ -343,11 +409,13 @@ function labels=local_read_export(path,n)
 % Unclassified noise label for EVERY IC, and verify the optional bad list.
 contents=fileread(path);
 rows=regexp(contents,'\r\n|\n|\r','split');
-labels=nan(n,1); seen=false(n,1); bad=[];
+labels=nan(n,1); seen=false(n,1); bad=[]; badSeen=false;
 for k=1:numel(rows)
     line=strtrim(rows{k});
     if isempty(line), continue; end
     if startsWith(line,'[') && endsWith(line,']')
+        assert(~badSeen,'Duplicate FSLeyes rejected-component list.');
+        badSeen=true;
         payload=strtrim(line(2:end-1));
         if ~isempty(payload)
             bad=str2double(string(strtrim(strsplit(payload,','))));
@@ -377,7 +445,7 @@ for k=1:numel(rows)
     seen(id)=true;
 end
 assert(all(seen),'FSLeyes export must explicitly classify every IC.');
-if ~isempty(bad)
+if badSeen
     assert(all(bad>=1 & bad<=n & bad==fix(bad)) && ...
         numel(unique(bad))==numel(bad) && ...
         isequal(sort(bad(:)),find(labels==0)), ...
@@ -419,7 +487,9 @@ assert(fid>=0,'Cannot write staged reviewer instructions.');
 c=onCleanup(@()fclose(fid)); %#ok<NASGU>
 fprintf(fid,['CICADA STAGED IC REVIEW - NOT AN APPROVED REVIEW\n', ...
     'Use the custom FSLeyes orthographic classification panel for quick labels.\n', ...
-    'FSLeyes Save labels: export to this folder, under a new .txt filename.\n', ...
+    'FSLeyes CICADA > Save staged labels: save directly here.\n', ...
+    'Save staged labels and close: finish the viewer without approving.\n', ...
+    'Alternatively use native Save labels and choose this folder.\n', ...
     'OR edit CICADA_STAGED_IC_checker.csv using the original SignalLabel (1/0).\n', ...
     'Do not change component IDs or quantitative assessment columns.\n', ...
     'If both CSV and FSLeyes have conflicting edits, preview fails closed.\n', ...

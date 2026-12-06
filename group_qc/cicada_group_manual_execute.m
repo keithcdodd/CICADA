@@ -25,7 +25,7 @@ key=string(cfg.ScanKey);
 assert(isscalar(key) && strlength(key)>0,'Provide exactly one ScanKey.');
 queueCfg=rmfield(cfg,intersect(fieldnames(cfg), ...
     {'ScanKey','Action','ConfirmRun','ConfirmVerifyExisting','CompareTag'}));
-R=cicada_group_review_queue(queueCfg);
+[R,~,groupHash]=cicada_group_review_queue(queueCfg,true,key);
 qix=find(R.Queue.scan_key==key);
 assert(numel(qix)==1,'Scan absent/ambiguous in frozen Group cohort.');
 Q=R.Queue(qix,:);
@@ -99,6 +99,8 @@ base=fullfile(fileparts(char(string(cfg.ReviewLogFile))), ...
 assert(isfolder(base),'Missing human review snapshot directory.');
 events=dir(fullfile(base,'review_*','review_event.json'));
 matching=0;
+autoHash=local_sha(auto);
+manualHash=local_sha(manual);
 for k=1:numel(events)
     try
         e=jsondecode(fileread(fullfile(events(k).folder,events(k).name)));
@@ -111,10 +113,9 @@ for k=1:numel(events)
               isequal(e.DiscretionaryReview,true) && ...
               isfield(e,'DiscretionaryReason') && ...
               strlength(strip(string(e.DiscretionaryReason)))>0)) && ...
-           strcmpi(char(string(e.AutoSHA256{ix})),local_sha(auto)) && ...
-           strcmpi(char(string(e.ManualSHA256{ix})),local_sha(manual)) && ...
-           strcmpi(char(string(e.GroupQCSHA256)), ...
-               local_sha(fullfile(char(string(cfg.GroupDir)),'group_qc.mat')))
+           strcmpi(char(string(e.AutoSHA256{ix})),autoHash) && ...
+           strcmpi(char(string(e.ManualSHA256{ix})),manualHash) && ...
+           strcmpi(char(string(e.GroupQCSHA256)),groupHash)
             matching=matching+1;
         end
     catch
@@ -123,6 +124,8 @@ for k=1:numel(events)
 end
 assert(matching==1, ...
     'No unique human-approved, content-matched IC checker snapshot exists.');
+assert(strcmp(autoHash,local_sha(auto)) && strcmp(manualHash,local_sha(manual)), ...
+    'Approved checker changed during event lookup.');
 
 outDir=fullfile(p,'ic_manual_selection');
 if ~strcmp(act,'verify_existing')
@@ -146,6 +149,12 @@ if strcmp(act,'preflight')
         char(key),char(Q.changed_ic_ids));
     return
 end
+% Recheck the authoritative Group bytes at the execution boundary, rather
+% than once per historical event. No assumption of concurrent-writer safety.
+assert(strcmp(groupHash,local_sha(fullfile(char(string(cfg.GroupDir)),'group_qc.mat'))), ...
+    'Group QC changed during Manual preflight; inspect and retry.');
+assert(strcmp(autoHash,local_sha(auto)) && strcmp(manualHash,local_sha(manual)), ...
+    'Approved checkers changed during Manual preflight.');
 if strcmp(act,'verify_existing')
     assert(isfield(cfg,'ConfirmVerifyExisting') && ...
         isequal(cfg.ConfirmVerifyExisting,true), ...

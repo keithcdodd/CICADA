@@ -15,7 +15,9 @@ function info = cicada_review_ics(taskDir, varargin)
 %
 % FSLeyes review shortcuts (when enabled): Ctrl+Shift+Right/Left or N/P to move
 % forward/backward through the exact original CICADA PotentialICs order.
-% These shortcuts are best-effort, dependent on FSLeyes/wxPython version.
+% Staged sessions may also offer a save-and-close menu shortcut, only if
+% exposed native accelerators do not conflict. All shortcuts are best-effort,
+% dependent on FSLeyes/wxPython version. Native label saving remains available.
 %
 % FSLeyes primarily displays maps and plots; IC_manual_checker.csv is the
 % canonical manual decision file. Labels in FSLeyes are optional snapshots.
@@ -56,6 +58,7 @@ addParameter(p, 'OpenReferenceCSV', false, @(x) islogical(x) && isscalar(x));
 % A staged review uses the same no-derivative-write viewer as inspection,
 % but may export classifications to an external staging file.
 addParameter(p, 'StagingSession', false, @(x) islogical(x) && isscalar(x));
+addParameter(p, 'StageExportDirectory', '', @(x) ischar(x) || (isstring(x) && isscalar(x)));
 addParameter(p, 'FSLeyesCommand', '', @(x) ischar(x) || (isstring(x) && isscalar(x)));
 addParameter(p, 'ReviewShortcuts', true, @(x) islogical(x) && isscalar(x));
 addParameter(p, 'Layout', 'auto', @(x) ischar(x) || (isstring(x) && isscalar(x)));
@@ -70,6 +73,17 @@ parse(p, varargin{:});
 opts = p.Results;
 assert(~opts.StagingSession || opts.InspectionOnly, ...
     'StagingSession requires the derivative-read-only InspectionOnly mode.');
+exportDir = char(opts.StageExportDirectory);
+if ~isempty(exportDir)
+    assert(opts.StagingSession && opts.InspectionOnly && isfolder(exportDir), ...
+        'StageExportDirectory requires an existing staged inspection workspace.');
+    exportDir = char(java.io.File(exportDir).getCanonicalPath());
+    taskCanonical = char(java.io.File(taskDir).getCanonicalPath());
+    assert(~strcmp(exportDir,taskCanonical) && ...
+        ~startsWith(exportDir,[taskCanonical,filesep]) && ...
+        isfile(fullfile(exportDir,'stage_manifest.json')), ...
+        'Stage export must be in the external review workspace.');
+end
 assert(opts.InspectionOnly || ~opts.OpenReferenceCSV, ...
     'OpenReferenceCSV is available only for InspectionOnly sessions.');
 if opts.InspectionOnly
@@ -265,7 +279,7 @@ localWriteFSLeyesLabels(labelsTxt, melDir, labelsByID);
 [anatomy, anatomySource] = localFindAnatomy(taskDir, melDir, icPath, char(opts.Anatomy));
 localWriteStartupScript(startupPy, labelsByID, ids, ...
     opts.ReviewShortcuts, anatomy, icPath, bundledLayout, ...
-    opts.InspectionOnly, opts.StagingSession);
+    opts.InspectionOnly, opts.StagingSession, exportDir);
 
 % FSLeyes launch: orthographic view by default; optional legacy MELODIC layout.
 fsleyes = char(opts.FSLeyesCommand);
@@ -408,6 +422,7 @@ info = struct('cancelled', false, 'imported', false, ...
     'layout', scene, 'bundledLayout', bundledLayout, ...
     'inspectionOnly', logical(opts.InspectionOnly), ...
     'stagingSession', logical(opts.StagingSession), ...
+    'stageExportDirectory', string(exportDir), ...
     'selectedSource', inspectionSource, ...
     'workingDirectory', reviewDir, ...
     'referenceCsv', string(queueCsv), ...
@@ -477,7 +492,7 @@ fprintf(fid, '[%s]\n', strjoin(names, ', '));
 end
 
 function localWriteStartupScript(filename, labelsByID, orderedIDs, ...
-    reviewShortcuts, anatomy, icPath, bundledLayout, inspectionOnly, stagingSession)
+    reviewShortcuts, anatomy, icPath, bundledLayout, inspectionOnly, stagingSession, exportDir)
 % Apply the complete saved CICADA layout using FSLeyes' layout API;
 % no manual panel-construction code or changes to FSLeyes user settings.
 pyLabels = strjoin(arrayfun(@num2str, labelsByID(:)', ...
@@ -494,6 +509,7 @@ lines = {
     ['cicada_anatomy = ', localPyString(anatomy)]
     ['cicada_ic_path = ', localPyString(icPath)]
     ['cicada_layout_path = ', localPyString(bundledLayout)]
+    ['cicada_export_dir = ', localPyString(exportDir)]
     'cicada_state = {"index": 0, "tries": 0, "ready": False}'
     ''
     'if cicada_layout_path:'
@@ -509,6 +525,97 @@ lines = {
     '    except Exception as exc:'
     '        print("CICADA: bundled layout failed: %s" % exc, flush=True)'
     '        traceback.print_exc()'
+    ''
+    'def cicada_install_stage_save(image, ortho):'
+    '    if not cicada_export_dir:'
+    '        return'
+    '    import tempfile'
+    '    def save_staged_labels(event, close_after=False):'
+    '        tmp = None'
+    '        try:'
+    '            if ortho.displayCtx.getSelectedOverlay() is not image:'
+    '                raise RuntimeError("Select the original CICADA IC overlay first.")'
+    '            if image not in overlayList or os.path.realpath(str(image.dataSource)) != os.path.realpath(cicada_ic_path):'
+    '                raise RuntimeError("Original CICADA IC overlay is unavailable.")'
+    '            if os.path.realpath(cicada_export_dir) != cicada_export_dir or not os.path.isfile(os.path.join(cicada_export_dir, "stage_manifest.json")):'
+    '                raise RuntimeError("Review staging directory is missing or redirected.")'
+    '            labels = overlayList.getData(image, "VolumeLabels", None)'
+    '            if labels is None or labels.numComponents() != len(cicada_labels):'
+    '                raise RuntimeError("IC labels do not match the current stage.")'
+    '            for i in range(labels.numComponents()):'
+    '                values = [v.lower() for v in labels.getLabels(i)]'
+    '                if values not in (["signal"], ["unclassified noise"]):'
+    '                    raise RuntimeError("IC %d requires one explicit Signal or Noise label." % (i + 1))'
+    '            dest = os.path.join(cicada_export_dir, "CICADA_FSLeyes_export.txt")'
+    '            if os.path.lexists(dest) and (os.path.islink(dest) or not os.path.isfile(dest)):'
+    '                raise RuntimeError("Refusing to replace a redirected or nonregular export.")'
+    '            fd, tmp = tempfile.mkstemp(prefix=".cicada_export_", dir=cicada_export_dir)'
+    '            os.close(fd)'
+    '            labels.save(tmp, dirname=os.path.dirname(cicada_ic_path))'
+    '            if not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:'
+    '                raise RuntimeError("Native label export is empty.")'
+    '            os.replace(tmp, dest)'
+    '            tmp = None'
+    '            print("CICADA: saved staged labels (NOT approved): %s" % dest, flush=True)'
+    '            if close_after:'
+    '                wx.CallAfter(frame.Close)'
+    '            else:'
+    '                status = frame.GetStatusBar()'
+    '                if status is not None:'
+    '                    status.SetStatusText("CICADA staged labels saved (not approved).")'
+    '        except Exception as exc:'
+    '            traceback.print_exc()'
+    '            wx.MessageBox(str(exc), "CICADA export failed", wx.OK | wx.ICON_ERROR, frame)'
+    '        finally:'
+    '            if tmp is not None and os.path.isfile(tmp):'
+    '                os.remove(tmp)'
+    '    bar = frame.GetMenuBar()'
+    '    if bar is None:'
+    '        raise RuntimeError("FSLeyes menu bar unavailable.")'
+    '    def available_finish_shortcut():'
+    '        # Prefer ordinary menu accelerators, never replace the frame accelerator table.'
+    '        # If discovery or parsing fails, retain the menu without a shortcut.'
+    '        if not cicada_shortcuts:'
+    '            return ""'
+    '        try:'
+    '            from fsleyes.profiles import shortcuts'
+    '            # GTK has limitations on Shift + non-letter accelerators.'
+    '            proposed = "Ctrl+Shift+D" if wx.Platform == "__WXGTK__" else "Ctrl+Shift+Enter"'
+    '            def parse(text):'
+    '                entry = wx.AcceleratorEntry()'
+    '                if not entry.FromString(text):'
+    '                    raise ValueError("Unrecognized accelerator: %s" % text)'
+    '                return (entry.GetFlags(), entry.GetKeyCode())'
+    '            wanted = parse(proposed)'
+    '            def menu_keys(menu):'
+    '                for item in menu.GetMenuItems():'
+    '                    accel = item.GetAccel()'
+    '                    if accel is not None:'
+    '                        yield (accel.GetFlags(), accel.GetKeyCode())'
+    '                    elif "\t" in item.GetItemLabel():'
+    '                        yield parse(item.GetItemLabel().split("\t", 1)[1])'
+    '                    if item.IsSubMenu():'
+    '                        yield from menu_keys(item.GetSubMenu())'
+    '            occupied = set()'
+    '            for n in range(bar.GetMenuCount()):'
+    '                occupied.update(menu_keys(bar.GetMenu(n)))'
+    '            for text in shortcuts.actions.values():'
+    '                if text:'
+    '                    occupied.add(parse(text))'
+    '            if wanted in occupied:'
+    '                print("CICADA: finish shortcut already in use; leaving it unchanged.", flush=True)'
+    '                return ""'
+    '            return "\t" + proposed'
+    '        except Exception as exc:'
+    '            print("CICADA: finish shortcut unavailable: %s; use the menu." % exc, flush=True)'
+    '            return ""'
+    '    menu = wx.Menu()'
+    '    item = menu.Append(wx.ID_ANY, "Save staged labels")'
+    '    frame.Bind(wx.EVT_MENU, save_staged_labels, item)'
+    '    finish = menu.Append(wx.ID_ANY, "Save staged labels and close" + available_finish_shortcut())'
+    '    frame.Bind(wx.EVT_MENU, lambda event: save_staged_labels(event, close_after=True), finish)'
+    '    bar.Append(menu, "CICADA")'
+    '    print("CICADA: use CICADA > Save staged labels or Save staged labels and close; native Save labels is unchanged.", flush=True)'
     ''
     'def cicada_init():'
     '    if cicada_state["ready"]:'
@@ -576,11 +683,19 @@ lines = {
     '            actual = volume_labels.getLabels(idx)'
     '            if len(actual) != 1 or actual[0].lower() != expected.lower():'
     '                raise RuntimeError("Post-panel IC %d label mismatch: %s" % (idx+1, actual))'
+    '        cicada_state["labels_ready"] = True'
     '        print("CICADA: preloaded and verified %d Signal / %d Noise labels in orthographic panel" % (sum(cicada_labels), len(cicada_labels)-sum(cicada_labels)), flush=True)'
     '    except Exception as exc:'
     '        print("CICADA: automatic classification panel unavailable: %s" % exc, flush=True)'
     '        traceback.print_exc()'
     '        print("CICADA: use Settings > Ortho view > Melodic IC classification and Load labels; do not accept unknown labels", flush=True)'
+    ''
+    '    if cicada_export_dir and cicada_state.get("labels_ready", False):'
+    '        try:'
+    '            cicada_install_stage_save(image, ortho)'
+    '        except Exception as exc:'
+    '            print("CICADA: stage-save menu unavailable: %s; use native Save labels in the stage directory." % exc, flush=True)'
+    '            traceback.print_exc()'
     ''
     '    def go_to_rank(rank):'
     '        if not 0 <= rank < len(cicada_order):'
