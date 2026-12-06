@@ -133,6 +133,8 @@ if ~isequal(length(sub_ids), length(ses_ids), length(excludes), length(adjusteds
     return
 end
 
+% Freeze the supplied subject metadata for future changed-scan refreshes.
+subject_metadata_snapshot = table();
 % check that subject data table works
 if ~isempty(subject_level_data_table)
 
@@ -155,6 +157,7 @@ if ~isempty(subject_level_data_table)
 
     % Reorder and subset to match sub_ids exactly
     [~, loc] = ismember(sub_ids, subject_level_data_table.subject);
+    subject_metadata_snapshot = subject_level_data_table(unique(loc,'stable'), :);
     subject_level_data_table = subject_level_data_table(loc, :);
 
 end
@@ -637,6 +640,9 @@ Group_QC.Provenance.Configuration = struct( ...
     'PreparationCacheSource',preparation_cache_source, ...
     'SourceRequiresArchivedCheckpoint',source_requires_archive);
 
+% Keep exact input metadata types and values across review iterations.
+Group_QC.SubjectLevelDataTable = subject_metadata_snapshot;
+
 Group_QC.temporal_cleanup_mode = ...
     temporal_cleanup_mode;
 
@@ -678,7 +684,7 @@ for idx = 1:num_runs
     task_event_file = task_event_files{idx};
 
     if ~isempty(subject_level_data_table)
-        curr_demographics = subject_level_data_table(string(subject_level_data_table.subject) == string(sub_id), :);
+        curr_demographics = subject_level_data_table(idx, :);
         curr_demographics.subject = [];
     else
         curr_demographics = table();
